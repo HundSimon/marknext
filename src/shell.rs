@@ -20,7 +20,7 @@ use crate::{
     commands::{self, Binding, COMMANDS, Region},
     doc::{DiskChange, Document, disk::Stamp},
     markdown,
-    settings::{self, Recent},
+    settings::{self, Draft, Recent},
     term::{pty::PtyCommand, session::terminal_session},
     ui,
 };
@@ -72,6 +72,7 @@ struct Ctx {
     terminal_ref: ComponentRef<Terminal>,
     source_ref: ComponentRef<nsh_base::Editor>,
     recent: Rc<RefCell<Recent>>,
+    draft: Draft,
     autosave: Rc<RefCell<Option<Spawned<()>>>>,
 }
 
@@ -138,6 +139,7 @@ impl Ctx {
                 Ok(Some(path)) => {
                     match ctx.document.save_to(path.clone()) {
                         Ok(path) => {
+                            ctx.draft.clear();
                             ctx.recent.borrow_mut().add(&path);
                             ctx.say(format!("Saved {}", path.display()));
                         }
@@ -159,7 +161,7 @@ impl Ctx {
             return true;
         }
         if self.document.path().is_none() {
-            self.say("Save the untitled document first (Save As)");
+            self.say("The untitled document has unsaved text: Save As first");
             return false;
         }
         match self.document.save() {
@@ -248,13 +250,13 @@ impl Ctx {
         if let Some(previous) = self.autosave.borrow_mut().take() {
             previous.cancel();
         }
-        if self.document.path().is_none() {
-            return;
-        }
         let ctx = self.clone();
         let task = set_timeout(AUTOSAVE_DELAY, move || {
             ctx.sync_source();
-            if ctx.document.is_dirty() {
+            if ctx.document.path().is_none() {
+                // Untitled text goes to the draft until it gets a file.
+                ctx.draft.save(&ctx.document.markdown());
+            } else if ctx.document.is_dirty() {
                 if let Err(e) = ctx.document.save() {
                     ctx.say(e);
                 }
@@ -366,16 +368,26 @@ pub fn shell() -> impl IntoElement {
         }
         None => Document::from_markdown(None, "").expect("an empty document reads"),
     };
+    let draft = Draft::new(data_dir().map(|d| d.join("drafts").join("untitled.md")));
+    if document.path().is_none()
+        && let Some(text) = draft.load()
+    {
+        // Unsaved text from the last run: back, and still unsaved.
+        if let Err(e) = document.apply_source(&text) {
+            log::error!("restoring the draft: {e}");
+        }
+    }
     let cwd = document.path().and_then(|p| p.canonicalize().ok()).and_then(|p| p.parent().map(PathBuf::from));
     let mut recent = Recent::load(data_dir().map(|d| d.join("recent.json")));
     if let Some(path) = document.path() {
         recent.add(&path);
     }
 
+    let document_dirty = document.is_dirty();
     let ctx = Ctx {
         title: signal(document.title()),
         document,
-        dirty: signal(false),
+        dirty: signal(document_dirty),
         status: signal(SharedString::from("Ready")),
         source_mode: signal(false),
         palette: signal(None),
@@ -384,6 +396,7 @@ pub fn shell() -> impl IntoElement {
         terminal_ref: component_ref::<Terminal>(),
         source_ref: component_ref::<nsh_base::Editor>(),
         recent: Rc::new(RefCell::new(recent)),
+        draft,
         autosave: Rc::new(RefCell::new(None)),
     };
 

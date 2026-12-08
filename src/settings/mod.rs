@@ -55,6 +55,48 @@ impl Recent {
     }
 }
 
+/// The text of the untitled document, kept on disk as it is typed so
+/// closing the window or a crash loses nothing. It comes back the next
+/// time the app starts without a file.
+#[derive(Clone)]
+pub struct Draft {
+    file: Option<PathBuf>,
+}
+
+impl Draft {
+    pub fn new(file: Option<PathBuf>) -> Draft {
+        Draft { file }
+    }
+
+    /// The kept text, if there is any.
+    pub fn load(&self) -> Option<String> {
+        let text = std::fs::read_to_string(self.file.as_ref()?).ok()?;
+        (!text.trim().is_empty()).then_some(text)
+    }
+
+    /// Keeps `text`; empty text removes the draft.
+    pub fn save(&self, text: &str) {
+        let Some(file) = &self.file else { return };
+        if text.trim().is_empty() {
+            self.clear();
+            return;
+        }
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Err(e) = crate::doc::disk::write_atomic(file, text.as_bytes()) {
+            log::warn!("{}: {e}", file.display());
+        }
+    }
+
+    /// Forgets the draft (the document got a file).
+    pub fn clear(&self) {
+        if let Some(file) = &self.file {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -70,6 +112,21 @@ mod tests {
         recent.add(Path::new("/tmp/a.md"));
         let again = Recent::load(Some(file));
         assert_eq!(again.paths, vec![PathBuf::from("/tmp/a.md"), PathBuf::from("/tmp/b.md")]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_draft_comes_back_until_cleared() {
+        let dir = std::env::temp_dir().join(format!("marknext-draft-{}", std::process::id()));
+        let draft = Draft::new(Some(dir.join("drafts/untitled.md")));
+        assert_eq!(draft.load(), None);
+        draft.save("# Notes\n");
+        assert_eq!(Draft::new(Some(dir.join("drafts/untitled.md"))).load().as_deref(), Some("# Notes\n"));
+        draft.save("  \n");
+        assert_eq!(draft.load(), None);
+        draft.save("again");
+        draft.clear();
+        assert_eq!(draft.load(), None);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
