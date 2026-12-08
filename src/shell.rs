@@ -5,8 +5,8 @@
 use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
 
 use nsh_base::{
-    CommandItem, EditorApi, command, diff_view, dialog, editor, h_resizable, resizable_panel,
-    rich_editor::view::{RichEditorChange, rich_editor}, theme, title_bar,
+    CommandItem, EditorApi, MarkdownOptions, command, diff_view, dialog, editor, h_resizable, resizable_panel,
+    rich_editor::view::{RichEditorChange, rich_editor}, text_view, theme, title_bar,
 };
 use nsh_core::{
     element::{KeyOptions, KeyScope, Spawned},
@@ -17,9 +17,13 @@ use nsh_core::{
 use serde_json::{Value, json};
 
 use crate::{
-    agent::{panel::Panel, profiles},
+    agent::{
+        actions::{self, Mode, Run, RunState},
+        panel::Panel,
+        profiles,
+    },
     commands::{self, Binding, COMMANDS, Region},
-    doc::{DiskChange, Document, disk::Stamp},
+    doc::{Blocks, DiskChange, Document, disk::Stamp},
     markdown,
     settings::{self, Draft, Recent},
     ui,
@@ -53,6 +57,31 @@ enum PaletteMode {
     Commands,
     Recent,
     Agents,
+    /// An instruction for the AI, or one of its actions.
+    Ask,
+}
+
+/// An AI reply being written or waiting to be put in.
+struct Pending {
+    id: u64,
+    run: Run,
+    blocks: Blocks,
+    mode: Mode,
+    title: String,
+}
+
+/// The AI actions' state. Clones share it.
+#[derive(Clone)]
+struct Ai {
+    config: Rc<actions::Config>,
+    /// The window's owner: a run started from the palette outlives it.
+    owner: Owner,
+    pending: Rc<RefCell<Option<Pending>>>,
+    /// The run the preview shows.
+    shown: Signal<Option<u64>>,
+    next_id: Rc<std::cell::Cell<u64>>,
+    /// What is typed in the palette's Ask mode.
+    query: Signal<String>,
 }
 
 /// What the window's handlers share. Signals are copies of handles; the
@@ -72,6 +101,7 @@ struct Ctx {
     conflict: Signal<bool>,
     /// The two versions shown side by side: the file's, then the document's.
     compare: Signal<Option<(String, String)>>,
+    ai: Ai,
     source_ref: ComponentRef<nsh_base::Editor>,
     recent: Rc<RefCell<Recent>>,
     draft: Draft,
@@ -87,6 +117,14 @@ impl Ctx {
         self.title.set(self.document.title());
         self.dirty.set(self.document.is_dirty());
         self.conflict.set(self.document.has_conflict());
+    }
+
+    fn open_palette(&self, mode: PaletteMode) {
+        self.palette.set(Some(mode));
+    }
+
+    fn close_palette(&self) {
+        self.palette.set(None);
     }
 
     fn focus_document(&self) {
@@ -136,7 +174,7 @@ impl Ctx {
         self.sync_source();
         let Some((session, profile)) = self.panel.active() else {
             self.say("No agent is running: start one first (New Agent Tab)");
-            self.palette.set(Some(PaletteMode::Agents));
+            self.open_palette(PaletteMode::Agents);
             return;
         };
         if self.source_mode.get_untracked() {
@@ -389,9 +427,112 @@ impl Ctx {
         self.focus_document();
     }
 
+    /// Runs the AI on the selected blocks with `instruction`.
+    fn ask(&self, title: &str, instruction: &str, mode: Mode) {
+        if self.source_mode.get_untracked() {
+            self.say("AI actions work in the rich text view (Toggle Source Mode)");
+            return;
+        }
+        let Some(runner) = self.ai.config.runner().cloned() else {
+            self.say("No AI command found: install claude, codex or opencode, or set \"ai\" in settings.json");
+            return;
+        };
+        if !runner.available() {
+            self.say(format!("{} is not installed ({})", runner.name, runner.command[0]));
+            return;
+        }
+        // Line numbers are the file's: write it first.
+        if self.document.path().is_some() && self.document.is_dirty() && !self.conflict.get_untracked() {
+            if let Err(e) = self.document.save() {
+                self.say(e);
+            }
+            self.refresh();
+        }
+        let Some(blocks) = self.document.selected_blocks() else {
+            self.say("Put the cursor in the text the AI should work on");
+            return;
+        };
+        self.ai_stop();
+        let names = self.file_names();
+        let place = names.as_ref().map(|(file, _)| (file.as_str(), blocks.start, blocks.end));
+        let prompt = actions::prompt(instruction, mode, &blocks.markdown, place);
+        let cwd = self.panel.cwd.borrow().clone();
+        let run = self.ai.owner.run(|| Run::start(&runner, prompt, cwd));
+        let id = self.ai.next_id.get();
+        self.ai.next_id.set(id + 1);
+        let title = format!("{title} · lines {}-{} · {}", blocks.start, blocks.end, runner.name);
+        *self.ai.pending.borrow_mut() = Some(Pending { id, run, blocks, mode, title });
+        self.ai.shown.set(Some(id));
+        self.say(format!("Asked {}", runner.name));
+        self.focus_document();
+    }
+
+    /// Stops the run, if any, and closes the preview.
+    fn ai_stop(&self) -> bool {
+        let pending = self.ai.pending.borrow_mut().take();
+        self.ai.shown.set(None);
+        match pending {
+            Some(p) => {
+                p.run.stop();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Puts the reply in: as its action says, or the other way.
+    fn ai_apply(&self, other: bool) {
+        let state = match self.ai.pending.borrow().as_ref() {
+            Some(p) => p.run.state.get_untracked(),
+            None => {
+                self.say("There is no AI reply to put in");
+                return;
+            }
+        };
+        match state {
+            RunState::Running => {
+                self.say("The AI is still writing; Escape stops it");
+                return;
+            }
+            RunState::Failed(e) => {
+                self.say(format!("The AI command failed: {e}"));
+                return;
+            }
+            RunState::Done => {}
+        }
+        let Some(pending) = self.ai.pending.borrow_mut().take() else { return };
+        self.ai.shown.set(None);
+        let below = (pending.mode == Mode::Below) != other;
+        let reply = actions::clean_reply(&pending.run.output.get_untracked());
+        match self.document.put_blocks(&pending.blocks, &reply, below) {
+            Ok(()) => {
+                self.say("Put in the reply (Ctrl+Z takes it out)");
+                let document = self.document.clone();
+                set_timeout(FLASH_TIME, move || document.clear_flash());
+                self.edited();
+            }
+            Err(e) => self.say(e),
+        }
+        self.focus_document();
+    }
+
     fn run(&self, id: &str) {
         if let Some(path) = id.strip_prefix("recent:") {
             self.open_path(PathBuf::from(path));
+            return;
+        }
+        if let Some(name) = id.strip_prefix("ai:action:") {
+            if let Some(action) = self.ai.config.actions.iter().find(|a| a.name == name).cloned() {
+                self.ask(&action.name, &action.instruction, action.mode);
+            }
+            return;
+        }
+        if let Some(how) = id.strip_prefix("ai:ask:") {
+            let instruction = self.ai.query.get_untracked().trim().to_owned();
+            if !instruction.is_empty() {
+                let mode = if how == "below" { Mode::Below } else { Mode::Replace };
+                self.ask("Ask AI", &instruction, mode);
+            }
             return;
         }
         if let Some(name) = id.strip_prefix("agent:new:") {
@@ -403,14 +544,17 @@ impl Ctx {
         }
         match id {
             "palette::Toggle" => {
-                let open = self.palette.get_untracked().is_some();
-                self.palette.set((!open).then_some(PaletteMode::Commands));
+                if self.palette.get_untracked().is_some() {
+                    self.close_palette();
+                } else {
+                    self.open_palette(PaletteMode::Commands);
+                }
             }
             "file::New" => self.new_file(),
             "file::Open" => self.open(),
             "file::Save" => self.save(),
             "file::SaveAs" => self.save_as(),
-            "file::QuickOpen" => self.palette.set(Some(PaletteMode::Recent)),
+            "file::QuickOpen" => self.open_palette(PaletteMode::Recent),
             "file::RevealSettings" => match settings::config_dir() {
                 Some(dir) => {
                     let _ = std::fs::create_dir_all(&dir);
@@ -442,7 +586,7 @@ impl Ctx {
             "view::FocusDocument" => self.focus_document(),
             "view::FocusAgentPanel" => self.focus_terminal(),
             "view::CycleFocus" | "view::CycleFocusBack" => self.cycle_focus(),
-            "agent::NewTab" => self.palette.set(Some(PaletteMode::Agents)),
+            "agent::NewTab" => self.open_palette(PaletteMode::Agents),
             "agent::CloseTab" => {
                 if self.panel.close_active() && !self.panel.is_empty() {
                     self.panel.focus();
@@ -461,6 +605,18 @@ impl Ctx {
                     Some((mine, theirs)) => self.compare.set(Some((theirs, mine))),
                     None => self.say("Nothing to compare: the file and the document agree"),
                 }
+            }
+            "ai::Ask" => {
+                self.ai.query.set(String::new());
+                self.open_palette(PaletteMode::Ask);
+            }
+            "ai::Apply" => self.ai_apply(false),
+            "ai::ApplyOther" => self.ai_apply(true),
+            "ai::Cancel" => {
+                if self.ai_stop() {
+                    self.say("Discarded the AI reply");
+                }
+                self.focus_document();
             }
             "agent::SendReference" => self.send(true),
             "agent::SendSelection" => self.send(false),
@@ -509,6 +665,7 @@ pub fn shell() -> impl IntoElement {
     let cwd = folder_of(document.path()).or_else(|| std::env::current_dir().ok());
     let (settings_value, settings_problem) = settings::load_settings();
     let (profiles, profile_problems) = profiles::load(settings_value.as_ref());
+    let (ai_config, ai_problems) = actions::load(settings_value.as_ref());
     let panel = Panel::new(profiles);
     *panel.cwd.borrow_mut() = cwd;
     let mut recent = Recent::load(data_dir().map(|d| d.join("recent.json")));
@@ -529,6 +686,14 @@ pub fn shell() -> impl IntoElement {
         document_focused: signal(false),
         conflict: signal(false),
         compare: signal(None),
+        ai: Ai {
+            config: Rc::new(ai_config),
+            owner: Owner::current(),
+            pending: Rc::new(RefCell::new(None)),
+            shown: signal(None),
+            next_id: Rc::new(std::cell::Cell::new(1)),
+            query: signal(String::new()),
+        },
         source_ref: component_ref::<nsh_base::Editor>(),
         recent: Rc::new(RefCell::new(recent)),
         draft,
@@ -539,7 +704,7 @@ pub fn shell() -> impl IntoElement {
         Some(path) => commands::load_keymap(&path),
         None => commands::keymap(None),
     };
-    let problems: Vec<String> = problems.into_iter().chain(settings_problem).chain(profile_problems).collect();
+    let problems: Vec<String> = problems.into_iter().chain(settings_problem).chain(profile_problems).chain(ai_problems).collect();
     for problem in &problems {
         log::warn!("{problem}");
     }
@@ -611,6 +776,72 @@ pub fn shell() -> impl IntoElement {
 
     let panel = ctx.panel.clone();
 
+    // The AI's reply as it comes, under the document.
+    let preview = {
+        let ctx = ctx.clone();
+        let shown = ctx.ai.shown;
+        move || {
+            let Some(id) = shown.get() else { return view().into_element() };
+            let pending = ctx.ai.pending.borrow();
+            let Some(p) = pending.as_ref().filter(|p| p.id == id) else { return view().into_element() };
+            let (output, state, title) = (p.run.output, p.run.state, p.title.clone());
+            let hint = match p.mode {
+                Mode::Replace => "Enter replaces the text · Alt+Enter puts it below · Escape discards",
+                Mode::Below => "Enter puts it below · Alt+Enter replaces the text · Escape discards",
+            };
+            let status = move || match state.get() {
+                RunState::Running => "Writing…".to_owned(),
+                RunState::Done => "Done".to_owned(),
+                RunState::Failed(e) => format!("Failed: {e}"),
+            };
+            let mut options = MarkdownOptions::default();
+            options.streaming = true;
+            view()
+                .border_t_1()
+                .border_color(move || theme().border)
+                .pt_3()
+                .pb_2()
+                .gap_2()
+                .test_id("ai-preview")
+                .child(
+                    view()
+                        .flex_row()
+                        .gap_3()
+                        .child(text(title).text_xs().flex_1().text_color(move || theme().muted_foreground))
+                        .child(text(status).test_id("ai-status").text_xs().text_color(move || theme().muted_foreground)),
+                )
+                .child(
+                    scroll().max_h(px(280.0)).child(
+                        text_view()
+                            .markdown(move || Some(SharedString::from(output.get())))
+                            .options(options)
+                            .classes(ui::reply_classes()),
+                    ),
+                )
+                .child(text(hint).text_xs().text_color(move || theme().muted_foreground))
+                .into_element()
+        }
+    };
+    // While a reply shows, Enter, Alt+Enter and Escape in the document
+    // are its keys.
+    {
+        let ctx = ctx.clone();
+        crate::doc::keys::set_hook(Some(Rc::new(move |key: &str| {
+            if ctx.ai.shown.get_untracked().is_none() {
+                return false;
+            }
+            let id = match key {
+                "enter" => "ai::Apply",
+                "alt+enter" => "ai::ApplyOther",
+                _ => "ai::Cancel",
+            };
+            // The editor is in the middle of handling the key: act after.
+            let ctx = ctx.clone();
+            set_timeout(Duration::ZERO, move || ctx.run(id));
+            true
+        })));
+    }
+
     // The profiles whose programs are installed, as palette items.
     let agent_items = {
         let profiles = ctx.panel.profiles.clone();
@@ -638,8 +869,10 @@ pub fn shell() -> impl IntoElement {
                         }
                     })
                     .chain(agent_items("Start ", "Agent"))
+                    .chain(ctx.ai.config.actions.iter().map(|a| CommandItem::new(format!("ai:action:{}", a.name), format!("AI: {}", a.name)).group("AI")))
                     .collect(),
                 PaletteMode::Agents => agent_items("", "Start in a new tab").collect(),
+                PaletteMode::Ask => Vec::new(),
                 PaletteMode::Recent => ctx
                     .recent
                     .borrow()
@@ -656,22 +889,54 @@ pub fn shell() -> impl IntoElement {
                 PaletteMode::Commands => "Type a command",
                 PaletteMode::Recent => "Open a recent file",
                 PaletteMode::Agents => "Start an agent",
+                PaletteMode::Ask => "Tell the AI what to do with this text",
             };
-            let close = ctx.palette;
+            // Ask mode lists what was typed as an instruction, then the
+            // actions it matches.
+            let ask_items = {
+                let (query, config) = (ctx.ai.query, ctx.ai.config.clone());
+                move || {
+                    let q = query.get();
+                    let q = q.trim();
+                    let mut items = Vec::new();
+                    if !q.is_empty() {
+                        items.push(CommandItem::new("ai:ask:replace", format!("Rewrite: {q}")).group("Instruction"));
+                        items.push(CommandItem::new("ai:ask:below", format!("Write below: {q}")).group("Instruction"));
+                    }
+                    let lower = q.to_lowercase();
+                    items.extend(
+                        config
+                            .actions
+                            .iter()
+                            .filter(|a| a.name.to_lowercase().contains(&lower))
+                            .map(|a| CommandItem::new(format!("ai:action:{}", a.name), a.name.clone()).group("Actions")),
+                    );
+                    items
+                }
+            };
+            let ask = mode == PaletteMode::Ask;
+            let query = ctx.ai.query;
+            let (close, close_too) = (ctx.clone(), ctx.clone());
             let on_select = ctx.clone();
-            dialog().on_cancel(move || close.set(None)).child(
+            dialog().on_cancel(move || close.close_palette()).child(
                 view().flex_1().items_center().pt(px(80.0)).child(
                     command()
-                        .items(items)
+                        .items(move || if ask { ask_items() } else { items.clone() })
+                        .filterable(!ask)
+                        .on_query_change(move |q: &SharedString| {
+                            if ask {
+                                query.set(q.to_string());
+                            }
+                        })
                         .placeholder(placeholder)
                         .accessibility_label("Commands")
                         .auto_focus(true)
                         .test_id("palette")
                         .on_select(move |id: &SharedString| {
-                            on_select.palette.set(None);
+                            on_select.close_palette();
                             on_select.run(id);
                         })
-                        .on_cancel(move || close.set(None))
+                        .on_cancel(move || close_too.close_palette())
                         .w(px(520.0))
                         .rounded(move || theme().radius)
                         .border_1()
@@ -795,7 +1060,7 @@ pub fn shell() -> impl IntoElement {
             h_resizable()
                 .flex_1()
                 .child(resizable_panel().child(
-                    view().flex_1().items_center().child(view().flex_1().w_full().max_w(px(ui::COLUMN_WIDTH)).px_8().child(document_view)),
+                    view().flex_1().items_center().child(view().flex_1().w_full().max_w(px(ui::COLUMN_WIDTH)).px_8().child(document_view).child(dynamic(preview))),
                 ))
                 .child(resizable_panel().size(px(460.0)).min_size(px(240.0)).visible(ctx.panel_shown).child(panel.view())),
         )

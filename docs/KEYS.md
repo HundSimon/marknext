@@ -42,6 +42,7 @@ running there, so Ctrl+P, Ctrl+S or Ctrl+O reach the shell or the agent untouche
 | mod+t | Insert a table |
 | mod+alt+r | Send a reference to the current block or selection to the agent |
 | mod+alt+s | Send the current block or selection itself to the agent |
+| mod+j | Ask AI: type an instruction, or pick an AI action |
 
 A reference is the file and line range in the agent's own syntax (`@note.md#L12-14` for Claude Code), pasted at its
 prompt without Enter, so you can finish the question. The document is saved first so the lines match the file. Agent
@@ -72,3 +73,18 @@ place and highlighted for a moment; Ctrl+Z takes the change back. If you have un
 of changes are kept and saved together. If you and the other program changed the same block, a bar above the document
 offers three choices, also in the palette under "Conflict": compare the two versions, take the version on disk, or keep
 yours and write it over the file. Nothing is saved over the file until you choose.
+
+## AI actions
+
+An AI action sends the blocks the selection touches (or the block at the cursor) to an AI command-line tool, runs it
+once, and shows its reply under the document as it arrives. The palette lists the actions as "AI: …" (Improve Writing,
+Fix Spelling and Grammar, Make Shorter, Translate to English, Continue Writing, Summarize), and mod+j takes any
+instruction you type.
+
+While a reply shows, Enter puts it in: in place of the text, or below it for Continue Writing and Summarize. Alt+Enter
+does the other one, and Escape stops the command and discards the reply. Putting a reply in is one step that Ctrl+Z
+takes back. If you edit those blocks while the reply is being written, it is not put in.
+
+The first of `claude -p`, `codex exec` and `opencode run` found on PATH does the work. The `ai` section of
+`settings.json` can pick another, add commands of your own, and add actions; see `src/agent/actions.rs`. The app keeps
+no keys and calls no service itself.

@@ -69,3 +69,11 @@ pub fn document_classes() -> RichEditorClasses {
     ]));
     classes
 }
+
+/// The look of an AI reply in its preview: the document's, a little
+/// smaller.
+pub fn reply_classes() -> nsh_base::TextViewClasses {
+    let mut classes = nsh_base::TextViewClasses::default();
+    classes.paragraph = Some("text-sm leading-6 my-1".into());
+    classes
+}

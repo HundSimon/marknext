@@ -84,6 +84,10 @@ pub const COMMANDS: &[Spec] = &[
     global("doc::KeepMine", "Conflict: Keep My Version", "File", &[]),
     global("doc::TakeTheirs", "Conflict: Take the Version on Disk", "File", &[]),
     global("doc::Compare", "Conflict: Compare the Versions", "File", &[]),
+    document("ai::Ask", "Ask AI…", "AI", &["mod+j"]),
+    global("ai::Apply", "AI: Put In the Reply", "AI", &[]),
+    global("ai::ApplyOther", "AI: Put In the Reply the Other Way", "AI", &[]),
+    global("ai::Cancel", "AI: Discard the Reply", "AI", &[]),
     document("agent::SendSelection", "Send Selection to Agent", "Agent", &["mod+alt+s"]),
 ];
 

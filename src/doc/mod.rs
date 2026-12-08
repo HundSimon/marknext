@@ -8,6 +8,7 @@
 
 pub mod disk;
 mod flash;
+pub mod keys;
 pub mod merge;
 
 use std::{
@@ -59,6 +60,31 @@ pub struct Excerpt {
     pub text: String,
 }
 
+/// Top-level blocks taken from the document, for an AI action.
+#[derive(Debug, Clone)]
+pub struct Blocks {
+    /// The blocks themselves, to find them again.
+    nodes: Vec<Node>,
+    /// Their lines (from 1, inclusive) in the document's Markdown.
+    pub start: usize,
+    pub end: usize,
+    pub markdown: String,
+}
+
+fn is_empty_paragraph(node: &Node) -> bool {
+    node.ty().name() == "paragraph" && node.child_count() == 0
+}
+
+/// The lines of each top-level block of `doc` in the text `source` was
+/// written with: `None` for empty paragraphs, which are not written.
+fn block_lines(doc: &Node, source: &Source) -> Vec<Option<(usize, usize)>> {
+    let mut written = source.lines().into_iter();
+    doc.content()
+        .iter()
+        .map(|node| if is_empty_paragraph(node) { None } else { written.next().map(|(_, start, end)| (start, end)) })
+        .collect()
+}
+
 /// What the file on disk did since the last look.
 #[derive(Debug, PartialEq, Eq)]
 pub enum DiskChange {
@@ -79,7 +105,9 @@ pub enum DiskChange {
 fn state(doc: Node) -> Result<EditorState, String> {
     let schema = doc.ty().schema().clone();
     EditorState::create(EditorStateConfig::new(schema).doc(doc).plugins({
-        let mut plugins = markdown::plugins();
+        // The window's keys first, so they come before the editor's own.
+        let mut plugins = vec![keys::plugin()];
+        plugins.extend(markdown::plugins());
         plugins.push(flash::plugin());
         plugins
     })).map_err(|e| format!("{e:?}"))
@@ -169,14 +197,11 @@ impl Document {
         let doc = state.doc().clone();
         let selection = state.selection();
         let (text, source) = markdown::serialize(&doc, &self.lock().source);
-        let lines = source.lines();
+        let lines = block_lines(&doc, &source);
         let count = doc.child_count();
         let first = selection.resolved_from().index(0).min(count.checked_sub(1)?);
         let last = selection.resolved_to().index(0).min(count - 1);
-        let line_of = |i: usize| {
-            let node = doc.child(i);
-            lines.iter().find(|(n, _, _)| n == node).map(|&(_, start, end)| (start, end))
-        };
+        let line_of = |i: usize| lines[i];
         // Empty paragraphs are not written: take the nearest written block.
         let start = (first..=last).find_map(line_of).map(|l| l.0)?;
         let end = (first..=last).rev().find_map(line_of).map(|l| l.1)?;
@@ -186,6 +211,60 @@ impl Document {
             doc.text_between(selection.from(), selection.to(), Some("\n"), None)
         };
         Some(Excerpt { start, end, text })
+    }
+
+    /// The top-level blocks the selection touches (the block at the
+    /// cursor when nothing is selected), for an AI action.
+    pub fn selected_blocks(&self) -> Option<Blocks> {
+        let state = self.session.state();
+        let doc = state.doc().clone();
+        let selection = state.selection();
+        let (text, source) = markdown::serialize(&doc, &self.lock().source);
+        let lines = block_lines(&doc, &source);
+        let count = doc.child_count();
+        let first = selection.resolved_from().index(0).min(count.checked_sub(1)?);
+        let last = selection.resolved_to().index(0).min(count - 1);
+        let start = (first..=last).find_map(|i| lines[i]).map(|l| l.0)?;
+        let end = (first..=last).rev().find_map(|i| lines[i]).map(|l| l.1)?;
+        let markdown = text.lines().skip(start - 1).take(end + 1 - start).collect::<Vec<_>>().join("\n");
+        let nodes = (first..=last).map(|i| doc.child(i).clone()).collect();
+        Some(Blocks { nodes, start, end, markdown })
+    }
+
+    /// Puts `reply` (Markdown) in place of `blocks`, or after them with
+    /// `below`, as one undoable step, and highlights what it put. Fails
+    /// when the blocks are no longer in the document as they were.
+    pub fn put_blocks(&self, blocks: &Blocks, reply: &str, below: bool) -> Result<(), String> {
+        let state = self.session.state();
+        let doc = state.doc().clone();
+        let count = doc.child_count();
+        let len = blocks.nodes.len();
+        let at = (0..=count.saturating_sub(len))
+            .find(|&i| i + len <= count && blocks.nodes.iter().enumerate().all(|(k, n)| doc.child(i + k).ptr_eq(n)))
+            .ok_or("The text changed while the AI was writing; nothing was put in")?;
+        let (parsed, _) = markdown::parse(doc.ty().schema(), reply)?;
+        let new: Vec<Node> = parsed.content().iter().filter(|n| !is_empty_paragraph(n)).cloned().collect();
+        if new.is_empty() {
+            return Err("The reply was empty; nothing was put in".to_owned());
+        }
+        let from: usize = (0..at).map(|i| doc.child(i).node_size()).sum();
+        let to: usize = from + (at..at + len).map(|i| doc.child(i).node_size()).sum::<usize>();
+        let start = if below { to } else { from };
+        let mut tr = state.tr();
+        tr.replace_with(start, if below { start } else { to }, Fragment::from(new.clone())).map_err(|e| format!("{e:?}"))?;
+        let mut pos = start;
+        let ranges: Vec<serde_json::Value> = new
+            .iter()
+            .map(|n| {
+                let range = serde_json::json!([pos, pos + n.node_size()]);
+                pos += n.node_size();
+                range
+            })
+            .collect();
+        tr.set_meta(flash::SHOW, serde_json::Value::Array(ranges));
+        let next = state.apply(tr).map_err(|e| format!("{e:?}"))?;
+        self.session.update_state(next);
+        Ok(())
     }
 
     /// Writes the document to its file.
@@ -509,5 +588,61 @@ mod tests {
         // The reload is one step back.
         case.doc.session.run(&markdown::command("undo", &serde_json::Value::Null).unwrap());
         assert_eq!(case.doc.markdown(), "# A\n\nb\n\nc\n");
+    }
+}
+
+#[cfg(test)]
+mod block_tests {
+    use super::*;
+    use nsh_base::rich_editor::state::TextSelection;
+
+    fn doc(text: &str) -> Document {
+        Document::from_markdown(None, text).unwrap()
+    }
+
+    /// Puts the cursor inside the top-level block `index`.
+    fn cursor_in(document: &Document, index: usize) {
+        let state = document.session.state();
+        let pos = (0..index).map(|i| state.doc().child(i).node_size()).sum::<usize>() + 1;
+        let mut tr = state.tr();
+        tr.set_selection(TextSelection::create(state.doc(), pos, None));
+        document.session.update_state(state.apply(tr).unwrap());
+    }
+
+    #[test]
+    fn twin_paragraphs_get_their_own_lines() {
+        let document = doc("same\n\nsame\n");
+        cursor_in(&document, 1);
+        let blocks = document.selected_blocks().unwrap();
+        assert_eq!((blocks.start, blocks.end, blocks.markdown.as_str()), (3, 3, "same"));
+        assert_eq!(document.excerpt().unwrap().start, 3);
+    }
+
+    #[test]
+    fn a_reply_replaces_its_blocks_or_goes_below_them() {
+        let document = doc("# A\n\nold text\n\nend\n");
+        cursor_in(&document, 1);
+        let blocks = document.selected_blocks().unwrap();
+        document.put_blocks(&blocks, "new *text*\n\nand more", false).unwrap();
+        assert_eq!(document.markdown(), "# A\n\nnew *text*\n\nand more\n\nend\n");
+    }
+
+    #[test]
+    fn a_reply_after_the_blocks_changed_is_refused() {
+        let document = doc("# A\n\nold text\n");
+        cursor_in(&document, 1);
+        let blocks = document.selected_blocks().unwrap();
+        document.apply_source("# A\n\nedited meanwhile\n").unwrap();
+        assert!(document.put_blocks(&blocks, "reply", false).is_err());
+        assert_eq!(document.markdown(), "# A\n\nedited meanwhile\n");
+    }
+
+    #[test]
+    fn below_keeps_the_blocks() {
+        let document = doc("one\n\ntwo\n");
+        cursor_in(&document, 0);
+        let blocks = document.selected_blocks().unwrap();
+        document.put_blocks(&blocks, "summary", true).unwrap();
+        assert_eq!(document.markdown(), "one\n\nsummary\n\ntwo\n");
     }
 }

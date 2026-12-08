@@ -114,6 +114,12 @@ pub fn hang_up(pid: u32) {
     sys::hang_up(pid);
 }
 
+/// Asks the process group `pid` leads to end (SIGTERM): a program started
+/// with `process_group(0)` and what it started.
+pub fn terminate_group(pid: u32) {
+    sys::terminate_group(pid);
+}
+
 /// Whether a read error means the program's side closed (Linux's `EIO`).
 pub fn is_hangup(error: &io::Error) -> bool {
     error.raw_os_error() == Some(sys::EIO)
@@ -186,6 +192,13 @@ mod sys {
         // negative pid reaches the whole group.
         unsafe {
             kill(-(pid as c_int), SIGHUP);
+        }
+    }
+
+    pub(super) fn terminate_group(pid: u32) {
+        const SIGTERM: c_int = 15;
+        unsafe {
+            kill(-(pid as c_int), SIGTERM);
         }
     }
 
@@ -275,6 +288,7 @@ mod sys {
     pub(super) fn make_session_leader(_: &mut Command) {}
 
     pub(super) fn hang_up(_: u32) {}
+    pub(super) fn terminate_group(_: u32) {}
 }
 
 #[cfg(all(test, unix))]

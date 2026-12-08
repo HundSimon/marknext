@@ -24,6 +24,11 @@ fn file() -> PathBuf {
         std::fs::create_dir_all(&dir).unwrap();
         // No user keymap or recent files from this machine.
         unsafe { std::env::set_var("XDG_CONFIG_HOME", dir.join("config")) };
+        // A stand-in for an AI command: slow or failing when asked to be.
+        std::fs::create_dir_all(dir.join("config/marknext")).unwrap();
+        let script = "p=$(cat); case \"$p\" in *slow*) sleep 29.123;; *fail*) echo boom >&2; exit 3;; esac; printf 'Rewritten **last** paragraph.\\n'";
+        let settings = serde_json::json!({ "ai": { "use": "Fake", "runners": [ { "name": "Fake", "command": ["sh", "-c", script] } ] } });
+        std::fs::write(dir.join("config/marknext/settings.json"), settings.to_string()).unwrap();
         startup::set(startup::Args { file: Some(path.clone()), help: false });
     });
     path
@@ -305,4 +310,68 @@ fn a_conflict_waits_for_a_choice_and_takes_the_file() {
     app.wait_for_gone("Keep mine", Duration::from_secs(2)).unwrap();
     assert!(shows(&app, "Their last paragraph"), "{:?}", app.screen().texts());
     assert!(!shows(&app, "Mine."), "{:?}", app.screen().texts());
+}
+
+#[test]
+fn an_ai_action_replaces_the_block_in_one_undoable_step() {
+    let mut app = start();
+    app.type_text("id:document", "").unwrap();
+    app.press_key("ctrl+end").unwrap();
+    app.press_key("ctrl+shift+p").unwrap();
+    app.wait_for("Show All Commands").unwrap();
+    app.type_text("id:palette", "Improve Writing").unwrap();
+    app.settle();
+    app.press_key("enter").unwrap();
+    assert!(until(&mut app, Duration::from_secs(10), |a| shows(a, "Done")), "{:?}", app.screen().texts());
+    assert!(shows(&app, "Improve Writing · lines 12-12 · Fake"), "{:?}", app.screen().texts());
+    app.press_key("enter").unwrap();
+    app.settle();
+    app.press_key("ctrl+s").unwrap();
+    app.settle();
+    let text = on_disk();
+    assert!(text.ends_with("\n\nRewritten **last** paragraph.\n"), "{text:?}");
+    assert!(text.starts_with(&TEXT[..TEXT.find("Last paragraph").unwrap()]), "{text:?}");
+    app.press_key("ctrl+z").unwrap();
+    app.settle();
+    assert!(shows(&app, "Last paragraph with snake_case and a ref link."), "{:?}", app.screen().texts());
+}
+
+#[test]
+fn escape_stops_an_ai_command_that_is_still_writing() {
+    let mut app = start();
+    app.type_text("id:document", "").unwrap();
+    app.press_key("ctrl+end").unwrap();
+    app.press_key("ctrl+j").unwrap();
+    app.wait_for("Tell the AI what to do with this text").unwrap();
+    app.type_text("id:palette", "slow down").unwrap();
+    app.settle();
+    assert!(shows(&app, "Rewrite: slow down"), "{:?}", app.screen().texts());
+    app.press_key("enter").unwrap();
+    assert!(until(&mut app, Duration::from_secs(5), |a| shows(a, "Writing…")), "{:?}", app.screen().texts());
+    app.press_key("escape").unwrap();
+    app.settle();
+    assert!(shows(&app, "Discarded the AI reply"), "{:?}", app.screen().texts());
+    assert!(!shows(&app, "Writing…"), "{:?}", app.screen().texts());
+    // The command and what it started are gone.
+    let running = || std::process::Command::new("pgrep").args(["-f", "sleep 29.123"]).output().unwrap().status.success();
+    assert!(until(&mut app, Duration::from_secs(3), |_| !running()), "the AI command still runs");
+}
+
+#[test]
+fn a_failing_ai_command_says_why_and_changes_nothing() {
+    let mut app = start();
+    app.type_text("id:document", "").unwrap();
+    app.press_key("ctrl+end").unwrap();
+    app.press_key("ctrl+j").unwrap();
+    app.wait_for("Tell the AI what to do with this text").unwrap();
+    app.type_text("id:palette", "fail please").unwrap();
+    app.settle();
+    app.press_key("enter").unwrap();
+    assert!(until(&mut app, Duration::from_secs(5), |a| shows(a, "Failed: it ended with code 3: boom")), "{:?}", app.screen().texts());
+    app.press_key("enter").unwrap();
+    app.settle();
+    assert!(shows(&app, "The AI command failed"), "{:?}", app.screen().texts());
+    app.press_key("escape").unwrap();
+    app.settle();
+    assert_eq!(on_disk(), TEXT);
 }
