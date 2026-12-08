@@ -1,0 +1,39 @@
+[package]
+name = "nsh-app-marknext"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+publish = false
+description = "A minimal WYSIWYG Markdown editor with CLI agents beside the document."
+
+[workspace]
+
+[lib]
+name = "nsh_app_marknext"
+path = "src/lib.rs"
+
+[[bin]]
+name = "marknext"
+path = "src/main.rs"
+
+# Dependency policy (docs/PLAN.md, "Dependency budget"): nsh is pinned exactly
+# with only the features the app uses; every other direct dependency must
+# already be in nsh's graph.
+[dependencies]
+nsh-core = "=0.8.1"
+nsh-base = { version = "=0.8.1", default-features = false, features = ["rich-editor", "editor", "term", "highlight", "math"] }
+log = "0.4"
+serde_json = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nsh-platform-linux = { version = "=0.8.1", default-features = false, features = ["rich-editor", "editor", "term", "highlight", "math", "svg"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+nsh-platform-macos = { version = "=0.8.1", default-features = false, features = ["rich-editor", "editor", "term", "highlight", "math", "svg"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+nsh-platform-windows = { version = "=0.8.1", default-features = false, features = ["rich-editor", "editor", "term", "highlight", "math", "svg"] }
+
+[profile.release]
+lto = "thin"
+strip = true
