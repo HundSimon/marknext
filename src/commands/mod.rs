@@ -144,13 +144,10 @@ pub struct Binding {
     pub region: Region,
 }
 
-/// The default bindings with the user's `keymap.json` text over them.
-/// Problems in the file are returned with the bindings and skipped.
-pub fn keymap(user: Option<&str>) -> (Vec<Binding>, Vec<String>) {
-    keymap_on(user, cfg!(target_os = "macos"))
-}
-
-fn keymap_on(user: Option<&str>, macos: bool) -> (Vec<Binding>, Vec<String>) {
+/// The default bindings (macOS's when `macos`) with the user's
+/// `keymap.json` text over them. Problems in the file are returned with
+/// the bindings and skipped.
+pub fn keymap(user: Option<&str>, macos: bool) -> (Vec<Binding>, Vec<String>) {
     let mut bindings: Vec<Binding> = COMMANDS
         .iter()
         .flat_map(|c| default_keys(c, macos).iter().map(|k| Binding { key: (*k).to_owned(), command: c.id, region: c.region }))
@@ -189,12 +186,12 @@ fn keymap_on(user: Option<&str>, macos: bool) -> (Vec<Binding>, Vec<String>) {
 }
 
 /// Reads `path` (a missing file is no keymap) and merges it.
-pub fn load_keymap(path: &Path) -> (Vec<Binding>, Vec<String>) {
+pub fn load_keymap(path: &Path, macos: bool) -> (Vec<Binding>, Vec<String>) {
     match std::fs::read_to_string(path) {
-        Ok(text) => keymap(Some(&text)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => keymap(None),
+        Ok(text) => keymap(Some(&text), macos),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => keymap(None, macos),
         Err(e) => {
-            let (bindings, _) = keymap(None);
+            let (bindings, _) = keymap(None, macos);
             (bindings, vec![format!("{}: {e}", path.display())])
         }
     }
@@ -215,8 +212,8 @@ mod tests {
 
     #[test]
     fn macos_keeps_clear_of_the_systems_keys() {
-        let (mac, _) = keymap_on(None, true);
-        let (other, _) = keymap_on(None, false);
+        let (mac, _) = keymap(None, true);
+        let (other, _) = keymap(None, false);
         assert_eq!(shortcut(&mac, "find::Replace"), Some("mod+alt+f"));
         assert_eq!(shortcut(&other, "find::Replace"), Some("mod+h"));
         assert!(mac.iter().all(|b| b.key != "mod+h" && b.key != "mod+shift+`"));
@@ -228,7 +225,7 @@ mod tests {
 
     #[test]
     fn defaults_bind_every_listed_key() {
-        let (bindings, problems) = keymap(None);
+        let (bindings, problems) = keymap(None, false);
         assert!(problems.is_empty());
         assert_eq!(shortcut(&bindings, "palette::Toggle"), Some("mod+shift+p"));
         assert_eq!(shortcut(&bindings, "file::Save"), Some("mod+s"));
@@ -247,7 +244,7 @@ mod tests {
             { "key": "mod+b", "command": "file::Save" },
             { "key": "f1", "command": "nope::Nothing" }
         ]"#;
-        let (bindings, problems) = keymap(Some(user));
+        let (bindings, problems) = keymap(Some(user), false);
         assert_eq!(problems, vec!["keymap.json: unknown command nope::Nothing".to_owned()]);
         assert!(bindings.iter().any(|b| b.key == "ctrl+alt+s" && b.command == "file::SaveAs"));
         assert_eq!(shortcut(&bindings, "file::QuickOpen"), None);
@@ -257,7 +254,7 @@ mod tests {
 
     #[test]
     fn a_broken_file_keeps_the_defaults() {
-        let (bindings, problems) = keymap(Some("{ not json"));
+        let (bindings, problems) = keymap(Some("{ not json"), false);
         assert_eq!(problems.len(), 1);
         assert_eq!(shortcut(&bindings, "file::Save"), Some("mod+s"));
     }

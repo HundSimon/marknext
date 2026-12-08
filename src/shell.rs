@@ -1333,9 +1333,12 @@ pub fn shell() -> impl IntoElement {
         autosave: Rc::new(RefCell::new(None)),
     };
 
+    // The system the app runs on, as the engine reports it (tests run as
+    // Linux everywhere).
+    let macos = os() == nsh_core::platform::Os::MacOs;
     let (bindings, problems) = match settings::keymap_path() {
-        Some(path) => commands::load_keymap(&path),
-        None => commands::keymap(None),
+        Some(path) => commands::load_keymap(&path, macos),
+        None => commands::keymap(None, macos),
     };
     let problems: Vec<String> = problems.into_iter().chain(settings_problem).chain(profile_problems).chain(ai_problems).collect();
     for problem in &problems {
