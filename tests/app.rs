@@ -376,6 +376,94 @@ fn a_failing_ai_command_says_why_and_changes_nothing() {
     assert_eq!(on_disk(), TEXT);
 }
 
+/// A second Markdown file in the workspace (the test file's folder).
+fn other_file() -> PathBuf {
+    let path = file().parent().unwrap().join("sub/other.md");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "# Other\n\nfirst line\n\na unique needle line\n").unwrap();
+    path
+}
+
+fn title(app: &Headless) -> String {
+    app.screen().texts().first().map(|t| t.to_string()).unwrap_or_default()
+}
+
+#[test]
+fn quick_open_finds_a_file_of_the_workspace_by_a_few_letters() {
+    other_file();
+    let mut app = start();
+    app.type_text("id:document", "").unwrap();
+    app.press_key("ctrl+p").unwrap();
+    assert!(until(&mut app, Duration::from_secs(5), |a| shows(a, "sub/other.md")), "{:?}", app.screen().texts());
+    app.type_text("id:palette", "sbothr").unwrap();
+    app.settle();
+    app.press_key("enter").unwrap();
+    assert!(until(&mut app, Duration::from_secs(2), |a| title(a) == "other.md"), "{:?}", app.screen().texts());
+    assert!(shows(&app, "a unique needle line"), "{:?}", app.screen().texts());
+}
+
+#[test]
+fn search_in_files_opens_the_file_at_the_matching_line() {
+    other_file();
+    let mut app = start();
+    app.type_text("id:document", "").unwrap();
+    app.press_key("ctrl+shift+f").unwrap();
+    app.settle();
+    app.type_text("id:palette", "unique needle").unwrap();
+    assert!(
+        until(&mut app, Duration::from_secs(5), |a| shows(a, "sub/other.md:5  a unique needle line")),
+        "{:?}",
+        app.screen().texts()
+    );
+    app.press_key("enter").unwrap();
+    assert!(until(&mut app, Duration::from_secs(2), |a| title(a) == "other.md"), "{:?}", app.screen().texts());
+    assert!(shows(&app, "sub/other.md:5"), "{:?}", app.screen().texts());
+}
+
+#[test]
+fn find_highlights_matches_and_replace_all_is_saved() {
+    let mut app = start();
+    app.type_text("id:document", "").unwrap();
+    app.press_key("ctrl+h").unwrap();
+    app.wait_for("Replace with").ok();
+    app.type_text("id:find-query", "snake").unwrap();
+    assert!(until(&mut app, Duration::from_secs(2), |a| shows(a, "1 of 1")), "{:?}", app.screen().texts());
+    app.type_text("id:find-with", "camel").unwrap();
+    app.press("id:find::ReplaceAll").unwrap();
+    app.settle();
+    assert!(shows(&app, "Replaced 1 match (Ctrl+Z takes it back)"), "{:?}", app.screen().texts());
+    assert!(until(&mut app, Duration::from_secs(3), |_| on_disk().contains("with camel_case")), "{:?}", on_disk());
+    app.press("id:find::Close").unwrap();
+    app.settle();
+    assert_eq!(app.screen().count("id:find-bar"), Ok(0), "{:?}", app.screen().texts());
+}
+
+#[test]
+fn go_to_heading_lists_the_documents_headings() {
+    let mut app = start();
+    app.type_text("id:document", "").unwrap();
+    app.press_key("ctrl+shift+o").unwrap();
+    app.settle();
+    app.type_text("id:palette", "tit").unwrap();
+    assert!(until(&mut app, Duration::from_secs(2), |a| shows(a, "# Title")), "{:?}", app.screen().texts());
+    app.press_key("enter").unwrap();
+    app.settle();
+    assert!(!shows(&app, "# Title"), "{:?}", app.screen().texts());
+}
+
+#[test]
+fn the_sidebar_shows_the_folder_and_the_outline() {
+    other_file();
+    let mut app = start();
+    app.type_text("id:document", "").unwrap();
+    app.press_key("ctrl+shift+l").unwrap();
+    assert!(until(&mut app, Duration::from_secs(5), |a| shows(a, "sub")), "{:?}", app.screen().texts());
+    app.press("id:sidebar-outline").unwrap();
+    app.settle();
+    let titles = app.screen().texts().iter().filter(|t| **t == "Title").count();
+    assert_eq!(titles, 2, "{:?}", app.screen().texts());
+}
+
 /// Runs the real `claude -p` once. Needs claude signed in, so it only runs
 /// when asked: `cargo test --test app real_claude -- --ignored --nocapture`.
 #[test]

@@ -2,12 +2,12 @@
 
 use std::{ffi::OsString, path::PathBuf, sync::OnceLock};
 
-pub const USAGE: &str = "usage: marknext [FILE]\n\nOpens FILE (a Markdown file), or a new document.";
+pub const USAGE: &str = "usage: marknext [FILE | FOLDER]\n\nOpens FILE (a Markdown file) or FOLDER, or the last session.\nWhile Marknext runs, this hands FILE or FOLDER to its window.";
 
 /// What the command line asked for.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Args {
-    /// The file to open.
+    /// The file or folder to open.
     pub file: Option<PathBuf>,
     /// `-h` / `--help`.
     pub help: bool,

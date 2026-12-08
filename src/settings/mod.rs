@@ -111,6 +111,53 @@ impl Draft {
     }
 }
 
+/// What the window showed when it was last used: the workspace, the
+/// file, where the cursor was, and the sidebar. It comes back when the app
+/// starts without a file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Session {
+    pub workspace: Option<PathBuf>,
+    pub file: Option<PathBuf>,
+    pub cursor: Option<usize>,
+    /// "files" or "outline"; `None` when it was hidden.
+    pub sidebar: Option<String>,
+}
+
+impl Session {
+    pub fn load(file: &Path) -> Session {
+        let Some(value) = std::fs::read_to_string(file).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else {
+            return Session::default();
+        };
+        let path = |key: &str| value.get(key).and_then(Value::as_str).map(PathBuf::from);
+        Session {
+            workspace: path("workspace"),
+            file: path("file"),
+            cursor: value.get("cursor").and_then(Value::as_u64).map(|c| c as usize),
+            sidebar: value.get("sidebar").and_then(Value::as_str).map(str::to_owned),
+        }
+    }
+
+    pub fn to_json(&self) -> String {
+        let path = |p: &Option<PathBuf>| p.as_ref().map(|p| Value::from(p.to_string_lossy().into_owned()));
+        serde_json::json!({
+            "workspace": path(&self.workspace),
+            "file": path(&self.file),
+            "cursor": self.cursor,
+            "sidebar": self.sidebar,
+        })
+        .to_string()
+    }
+
+    pub fn save(&self, file: &Path) {
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Err(e) = crate::doc::disk::write_atomic(file, self.to_json().as_bytes()) {
+            log::warn!("{}: {e}", file.display());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,6 +174,21 @@ mod tests {
         let again = Recent::load(Some(file));
         assert_eq!(again.paths, vec![PathBuf::from("/tmp/a.md"), PathBuf::from("/tmp/b.md")]);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_session_comes_back_as_saved() {
+        let file = std::env::temp_dir().join(format!("marknext-session-{}/session.json", std::process::id()));
+        assert_eq!(Session::load(&file), Session::default());
+        let session = Session {
+            workspace: Some(PathBuf::from("/w")),
+            file: Some(PathBuf::from("/w/a.md")),
+            cursor: Some(12),
+            sidebar: Some("outline".into()),
+        };
+        session.save(&file);
+        assert_eq!(Session::load(&file), session);
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 
     #[test]

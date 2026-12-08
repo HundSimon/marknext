@@ -2,11 +2,19 @@
 //! panel beside it, the palette over both, and the keys, autosave and
 //! file watching that tie them together.
 
-use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashSet,
+    path::{Path, PathBuf},
+    rc::Rc,
+    time::Duration,
+};
 
 use nsh_base::{
-    CommandItem, EditorApi, MarkdownOptions, command, diff_view, dialog, editor, h_resizable, resizable_panel,
-    rich_editor::view::{RichEditorChange, rich_editor}, text_view, theme, title_bar,
+    CommandItem, EditorApi, MarkdownOptions, TreeApi, TreeEntry, TreeItem, command, diff_view, dialog, editor, input,
+    h_resizable, resizable_panel,
+    rich_editor::view::{RichEditorChange, rich_editor},
+    text_view, theme, title_bar, tree,
 };
 use nsh_core::{
     element::{KeyOptions, KeyScope, Spawned},
@@ -22,11 +30,12 @@ use crate::{
         panel::Panel,
         profiles,
     },
-    commands::{self, Binding, COMMANDS, Region},
-    doc::{Blocks, DiskChange, Document, disk::Stamp},
+    commands::{self, Binding, COMMANDS, Region, fuzzy},
+    doc::{Blocks, DiskChange, Document, Heading, disk::Stamp},
     markdown,
-    settings::{self, Draft, Recent},
+    settings::{self, Draft, Recent, Session},
     ui,
+    workspace::{self, search::Hit},
 };
 
 /// How long after the last edit the document is written.
@@ -55,10 +64,52 @@ fn markdown_filter() -> FileFilter {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PaletteMode {
     Commands,
-    Recent,
+    /// Recent files, then the workspace's.
+    Files,
+    Headings,
+    /// Lines of the workspace's files.
+    Search,
     Agents,
     /// An instruction for the AI, or one of its actions.
     Ask,
+}
+
+/// What the sidebar shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sidebar {
+    Files,
+    Outline,
+}
+
+impl Sidebar {
+    fn name(self) -> &'static str {
+        match self {
+            Sidebar::Files => "files",
+            Sidebar::Outline => "outline",
+        }
+    }
+}
+
+/// Where the keyboard focus can be, in the order F6 goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Sidebar,
+    Document,
+    Panel,
+}
+
+/// The find bar's state.
+#[derive(Clone, Copy)]
+struct FindBar {
+    open: Signal<bool>,
+    /// The replace field shows.
+    replace: Signal<bool>,
+    query: Signal<String>,
+    with: Signal<String>,
+    /// The current match (from 1) and how many there are.
+    status: Signal<(Option<usize>, usize)>,
+    /// Changed to make the bar again, which focuses its field.
+    mount: Signal<u64>,
 }
 
 /// An AI reply being written or waiting to be put in.
@@ -80,8 +131,6 @@ struct Ai {
     /// The run the preview shows.
     shown: Signal<Option<u64>>,
     next_id: Rc<std::cell::Cell<u64>>,
-    /// What is typed in the palette's Ask mode.
-    query: Signal<String>,
 }
 
 /// What the window's handlers share. Signals are copies of handles; the
@@ -102,6 +151,31 @@ struct Ctx {
     /// The two versions shown side by side: the file's, then the document's.
     compare: Signal<Option<(String, String)>>,
     ai: Ai,
+    /// What is typed in the palette, in the modes that list their own
+    /// items for it.
+    query: Signal<String>,
+    /// The folder the file tree, quick open and search look in.
+    workspace: Signal<Option<PathBuf>>,
+    /// Its Markdown files, relative to it.
+    files: Signal<Vec<PathBuf>>,
+    sidebar: Signal<Option<Sidebar>>,
+    sidebar_focused: Signal<bool>,
+    outline: Signal<Vec<Heading>>,
+    /// The file tree's expanded folders.
+    expanded: Signal<Vec<SharedString>>,
+    /// The outline's collapsed headings.
+    collapsed: Signal<Vec<SharedString>>,
+    /// The file tree's selected row.
+    tree_selected: Signal<Option<SharedString>>,
+    files_ref: ComponentRef<nsh_base::Tree>,
+    outline_ref: ComponentRef<nsh_base::Tree>,
+    find: FindBar,
+    hits: Signal<Vec<Hit>>,
+    /// The newest search, so older results that come late are dropped.
+    search_gen: Rc<Cell<u64>>,
+    session_file: Option<PathBuf>,
+    /// The session as last written, to write it only when it changed.
+    remembered: Rc<RefCell<String>>,
     source_ref: ComponentRef<nsh_base::Editor>,
     recent: Rc<RefCell<Recent>>,
     draft: Draft,
@@ -117,10 +191,269 @@ impl Ctx {
         self.title.set(self.document.title());
         self.dirty.set(self.document.is_dirty());
         self.conflict.set(self.document.has_conflict());
+        self.update_outline();
+        self.update_find_status();
+        self.remember();
+    }
+
+    fn update_outline(&self) {
+        let headings = self.document.headings();
+        if headings != self.outline.get_untracked() {
+            self.outline.set(headings);
+        }
+    }
+
+    /// Writes the session when it changed.
+    fn remember(&self) {
+        let Some(file) = &self.session_file else { return };
+        let state = self.document.session.state();
+        let session = Session {
+            workspace: self.workspace.get_untracked(),
+            file: self.document.path().and_then(|p| std::path::absolute(p).ok()),
+            cursor: Some(state.selection().from()),
+            sidebar: self.sidebar.get_untracked().map(|s| s.name().to_owned()),
+        };
+        let json = session.to_json();
+        if *self.remembered.borrow() != json {
+            session.save(file);
+            *self.remembered.borrow_mut() = json;
+        }
     }
 
     fn open_palette(&self, mode: PaletteMode) {
+        self.query.set(String::new());
+        if mode == PaletteMode::Search {
+            self.hits.set(Vec::new());
+        }
+        if mode == PaletteMode::Files {
+            self.index_files();
+        }
         self.palette.set(Some(mode));
+    }
+
+    /// Makes `root` the workspace and lists its files.
+    fn set_workspace(&self, root: Option<PathBuf>) {
+        if self.workspace.get_untracked() != root {
+            *self.panel.cwd.borrow_mut() = root.clone().or_else(|| folder_of(self.document.path()));
+            self.workspace.set(root);
+            self.expanded.set(Vec::new());
+            self.files.set(Vec::new());
+        }
+        self.index_files();
+        self.select_in_tree();
+    }
+
+    /// Lists the workspace's files again, off the UI thread.
+    fn index_files(&self) {
+        let Some(root) = self.workspace.get_untracked() else { return };
+        let (files, workspace) = (self.files, self.workspace);
+        spawn(async move {
+            let found = blocking({
+                let root = root.clone();
+                move || workspace::list_files(&root)
+            })
+            .await;
+            if let Ok(found) = found
+                && workspace.get_untracked().as_ref() == Some(&root)
+                && found != files.get_untracked()
+            {
+                files.set(found);
+            }
+        });
+    }
+
+    /// The document's file relative to the workspace.
+    fn relative_file(&self) -> Option<PathBuf> {
+        let path = std::path::absolute(self.document.path()?).ok()?;
+        Some(path.strip_prefix(self.workspace.get_untracked()?).ok()?.to_path_buf())
+    }
+
+    /// Selects the document's file in the tree.
+    fn select_in_tree(&self) {
+        self.tree_selected.set(self.relative_file().map(|p| SharedString::from(p.to_string_lossy().into_owned())));
+    }
+
+    fn open_folder(&self, dir: PathBuf) {
+        let dir = std::path::absolute(&dir).unwrap_or(dir);
+        self.set_workspace(Some(dir.clone()));
+        self.sidebar.set(Some(Sidebar::Files));
+        self.say(format!("Opened folder {}", dir.display()));
+        self.remember();
+        self.focus_sidebar();
+    }
+
+    fn open_folder_dialog(&self) {
+        let ctx = self.clone();
+        let mut dialog = OpenDialog::folders();
+        if let Some(dir) = self.workspace.get_untracked() {
+            dialog = dialog.directory(dir);
+        }
+        spawn(async move {
+            match pick_paths(dialog).await {
+                Ok(Some(paths)) => {
+                    if let Some(dir) = paths.into_iter().next() {
+                        ctx.open_folder(dir);
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => ctx.say(format!("No folder dialog: {e}")),
+            }
+        });
+    }
+
+    /// Shows the sidebar (as it was, else the files) and focuses it.
+    fn focus_sidebar(&self) {
+        if self.sidebar.get_untracked().is_none() {
+            self.sidebar.set(Some(Sidebar::Files));
+        }
+        let ctx = self.clone();
+        // A sidebar just shown lays its tree out in the next frame.
+        set_timeout(Duration::ZERO, move || {
+            let tree = if ctx.sidebar.get_untracked() == Some(Sidebar::Outline) { &ctx.outline_ref } else { &ctx.files_ref };
+            if let Some(api) = tree.api::<TreeApi>() {
+                api.focus();
+            }
+        });
+    }
+
+    fn show_sidebar(&self, what: Sidebar) {
+        if what == Sidebar::Files {
+            self.index_files();
+        }
+        self.sidebar.set(Some(what));
+        self.remember();
+        self.focus_sidebar();
+    }
+
+    /// Runs a search for `query` a moment after the last keystroke.
+    fn search(&self, query: String) {
+        let generation = self.search_gen.get() + 1;
+        self.search_gen.set(generation);
+        let Some(root) = self.workspace.get_untracked() else {
+            self.say("No folder to search: Open Folder first");
+            return;
+        };
+        if query.trim().is_empty() {
+            self.hits.set(Vec::new());
+            return;
+        }
+        let ctx = self.clone();
+        set_timeout(Duration::from_millis(150), move || {
+            if ctx.search_gen.get() != generation {
+                return;
+            }
+            let ctx = ctx.clone();
+            spawn(async move {
+                let found = blocking(move || workspace::search::search(&root, &query)).await;
+                if ctx.search_gen.get() != generation {
+                    return;
+                }
+                match found {
+                    Ok(Ok(hits)) => ctx.hits.set(hits),
+                    Ok(Err(e)) => ctx.say(e),
+                    Err(_) => {}
+                }
+            });
+        });
+    }
+
+    /// Opens the file of search hit `index` at its line.
+    fn go_to_hit(&self, index: usize) {
+        let (Some(hit), Some(root)) = (self.hits.get_untracked().get(index).cloned(), self.workspace.get_untracked()) else {
+            return;
+        };
+        let path = root.join(&hit.path);
+        let same = self.document.path().and_then(|p| std::path::absolute(p).ok()).as_ref() == Some(&path);
+        if !same {
+            self.open_path(path);
+            if self.document.path().and_then(|p| std::path::absolute(p).ok()) != Some(root.join(&hit.path)) {
+                return;
+            }
+        }
+        self.source_mode.set(false);
+        self.document.go_to_line(hit.line, self.query.get_untracked().trim());
+        self.say(format!("{}:{}", hit.path.display(), hit.line));
+        self.remember();
+        self.focus_document();
+    }
+
+    fn update_find_status(&self) {
+        let status = if self.find.open.get_untracked() { self.document.find_status() } else { (None, 0) };
+        if status != self.find.status.get_untracked() {
+            self.find.status.set(status);
+        }
+    }
+
+    fn open_find(&self, replace: bool) {
+        if self.source_mode.get_untracked() {
+            self.say("Find works in the rich text view (Toggle Source Mode)");
+            return;
+        }
+        let state = self.document.session.state();
+        let selection = state.selection();
+        if !selection.empty() {
+            let text = state.doc().text_between(selection.from(), selection.to(), Some("\n"), None);
+            if !text.contains('\n') {
+                self.find.query.set(text);
+            }
+        }
+        self.find.replace.set(replace);
+        self.find.open.set(true);
+        self.find.mount.update(|n| *n += 1);
+        self.document.find(&self.find.query.get_untracked());
+        self.update_find_status();
+    }
+
+    fn close_find(&self) {
+        if !self.find.open.get_untracked() {
+            return;
+        }
+        self.find.open.set(false);
+        self.document.find("");
+        self.update_find_status();
+        self.focus_document();
+    }
+
+    fn find_step(&self, forward: bool) {
+        self.document.find_step(forward);
+        self.update_find_status();
+        if self.find.status.get_untracked().1 == 0 {
+            self.say("No matches");
+        }
+    }
+
+    fn replace_current(&self) {
+        if self.document.replace_current(&self.find.with.get_untracked()) {
+            self.edited();
+        } else {
+            self.say("No matches to replace");
+        }
+        self.update_find_status();
+    }
+
+    fn replace_all(&self) {
+        let count = self.document.replace_all(&self.find.with.get_untracked());
+        if count > 0 {
+            self.edited();
+        }
+        self.say(match count {
+            0 => "No matches to replace".to_owned(),
+            1 => "Replaced 1 match (Ctrl+Z takes it back)".to_owned(),
+            n => format!("Replaced {n} matches (Ctrl+Z takes them back)"),
+        });
+        self.update_find_status();
+    }
+
+    /// A later launch of the app handed over its command line.
+    fn launched(&self, launch: nsh_core::single_instance::SecondInstance) {
+        let args = crate::startup::Args::parse(launch.args.iter().map(std::ffi::OsString::from));
+        let Ok(crate::startup::Args { file: Some(path), .. }) = args else { return };
+        let path = if path.is_absolute() || launch.cwd.is_empty() { path } else { Path::new(&launch.cwd).join(path) };
+        if path.is_dir() {
+            self.open_folder(path);
+        } else {
+            self.open_path(path);
+        }
     }
 
     fn close_palette(&self) {
@@ -151,11 +484,28 @@ impl Ctx {
         set_timeout(Duration::ZERO, move || panel.focus());
     }
 
-    fn cycle_focus(&self) {
-        if self.document_focused.get_untracked() {
-            self.focus_terminal();
+    /// Moves the focus to the next region (sidebar, document, agent
+    /// panel), or the one before.
+    fn cycle_focus(&self, back: bool) {
+        let mut order = Vec::new();
+        if self.sidebar.get_untracked().is_some() {
+            order.push(Place::Sidebar);
+        }
+        order.push(Place::Document);
+        order.push(Place::Panel);
+        let now = if self.sidebar_focused.get_untracked() {
+            Place::Sidebar
+        } else if self.document_focused.get_untracked() || !self.panel_shown.get_untracked() {
+            Place::Document
         } else {
-            self.focus_document();
+            Place::Panel
+        };
+        let at = order.iter().position(|p| *p == now).unwrap_or(0);
+        let step = if back { order.len() - 1 } else { 1 };
+        match order[(at + step) % order.len()] {
+            Place::Sidebar => self.focus_sidebar(),
+            Place::Document => self.focus_document(),
+            Place::Panel => self.focus_terminal(),
         }
     }
 
@@ -251,9 +601,11 @@ impl Ctx {
                     match ctx.document.save_to(path.clone()) {
                         Ok(path) => {
                             ctx.draft.clear();
-                            if ctx.panel.cwd.borrow().is_none() {
-                                *ctx.panel.cwd.borrow_mut() = folder_of(Some(path.clone()));
+                            if ctx.workspace.get_untracked().is_none() {
+                                ctx.set_workspace(workspace::root_for(&path));
                             }
+                            ctx.index_files();
+                            ctx.select_in_tree();
                             ctx.recent.borrow_mut().add(&path);
                             ctx.say(format!("Saved {}", path.display()));
                         }
@@ -292,9 +644,18 @@ impl Ctx {
             return;
         }
         self.source_mode.set(false);
+        if path.is_dir() {
+            self.open_folder(path);
+            return;
+        }
         match self.document.load(path.clone()) {
             Ok(()) => {
-                *self.panel.cwd.borrow_mut() = folder_of(Some(path.clone()));
+                let absolute = std::path::absolute(&path).unwrap_or(path.clone());
+                let inside = self.workspace.get_untracked().is_some_and(|root| absolute.starts_with(root));
+                if !inside {
+                    self.set_workspace(workspace::root_for(&path));
+                }
+                self.select_in_tree();
                 self.recent.borrow_mut().add(&path);
                 self.say(format!("Opened {}", path.display()));
             }
@@ -362,6 +723,8 @@ impl Ctx {
     /// Called after every edit: writes the document a moment later.
     fn edited(&self) {
         self.dirty.set(self.document.is_dirty() || self.source_mode.get_untracked());
+        self.update_outline();
+        self.update_find_status();
         if let Some(previous) = self.autosave.borrow_mut().take() {
             previous.cancel();
         }
@@ -517,8 +880,19 @@ impl Ctx {
     }
 
     fn run(&self, id: &str) {
-        if let Some(path) = id.strip_prefix("recent:") {
+        if let Some(path) = id.strip_prefix("open:") {
             self.open_path(PathBuf::from(path));
+            return;
+        }
+        if let Some(pos) = id.strip_prefix("heading:").and_then(|p| p.parse().ok()) {
+            self.source_mode.set(false);
+            self.document.go_to_heading(pos);
+            self.remember();
+            self.focus_document();
+            return;
+        }
+        if let Some(index) = id.strip_prefix("hit:").and_then(|i| i.parse().ok()) {
+            self.go_to_hit(index);
             return;
         }
         if let Some(name) = id.strip_prefix("ai:action:") {
@@ -528,7 +902,7 @@ impl Ctx {
             return;
         }
         if let Some(how) = id.strip_prefix("ai:ask:") {
-            let instruction = self.ai.query.get_untracked().trim().to_owned();
+            let instruction = self.query.get_untracked().trim().to_owned();
             if !instruction.is_empty() {
                 let mode = if how == "below" { Mode::Below } else { Mode::Replace };
                 self.ask("Ask AI", &instruction, mode);
@@ -554,7 +928,35 @@ impl Ctx {
             "file::Open" => self.open(),
             "file::Save" => self.save(),
             "file::SaveAs" => self.save_as(),
-            "file::QuickOpen" => self.open_palette(PaletteMode::Recent),
+            "file::QuickOpen" => self.open_palette(PaletteMode::Files),
+            "file::OpenFolder" => self.open_folder_dialog(),
+            "go::Heading" => {
+                if self.source_mode.get_untracked() {
+                    self.say("Go to Heading works in the rich text view (Toggle Source Mode)");
+                } else {
+                    self.open_palette(PaletteMode::Headings);
+                }
+            }
+            "search::InFiles" => self.open_palette(PaletteMode::Search),
+            "find::Find" => self.open_find(false),
+            "find::Replace" => self.open_find(true),
+            "find::Next" => self.find_step(true),
+            "find::Previous" => self.find_step(false),
+            "find::ReplaceAll" => self.replace_all(),
+            "find::ReplaceOne" => self.replace_current(),
+            "find::Close" => self.close_find(),
+            "view::ToggleSidebar" => {
+                if self.sidebar.get_untracked().is_some() {
+                    self.sidebar.set(None);
+                    self.remember();
+                    self.focus_document();
+                } else {
+                    self.focus_sidebar();
+                    self.index_files();
+                }
+            }
+            "view::ShowFiles" => self.show_sidebar(Sidebar::Files),
+            "view::ShowOutline" => self.show_sidebar(Sidebar::Outline),
             "file::RevealSettings" => match settings::config_dir() {
                 Some(dir) => {
                     let _ = std::fs::create_dir_all(&dir);
@@ -585,7 +987,8 @@ impl Ctx {
             }
             "view::FocusDocument" => self.focus_document(),
             "view::FocusAgentPanel" => self.focus_terminal(),
-            "view::CycleFocus" | "view::CycleFocusBack" => self.cycle_focus(),
+            "view::CycleFocus" => self.cycle_focus(false),
+            "view::CycleFocusBack" => self.cycle_focus(true),
             "agent::NewTab" => self.open_palette(PaletteMode::Agents),
             "agent::CloseTab" => {
                 if self.panel.close_active() && !self.panel.is_empty() {
@@ -606,10 +1009,7 @@ impl Ctx {
                     None => self.say("Nothing to compare: the file and the document agree"),
                 }
             }
-            "ai::Ask" => {
-                self.ai.query.set(String::new());
-                self.open_palette(PaletteMode::Ask);
-            }
+            "ai::Ask" => self.open_palette(PaletteMode::Ask),
             "ai::Apply" => self.ai_apply(false),
             "ai::ApplyOther" => self.ai_apply(true),
             "ai::Cancel" => {
@@ -626,6 +1026,34 @@ impl Ctx {
             },
         }
     }
+}
+
+/// A field of the find bar.
+fn find_field() -> nsh_base::Input {
+    input()
+        .submit_behavior(SubmitBehavior::Submit)
+        .select_text_on_focus(true)
+        .flex_1()
+        .h(px(28.0))
+        .px_2()
+        .text_sm()
+        .rounded(move || theme().radius)
+        .border_1()
+        .border_color(move || theme().border)
+        .bg(move || theme().background)
+}
+
+/// A quiet button of the find bar that runs command `id`.
+fn find_button(ctx: &Ctx, label: &'static str, id: &'static str) -> impl IntoElement {
+    let ctx = ctx.clone();
+    view()
+        .px_2()
+        .h(px(28.0))
+        .justify_center()
+        .rounded(move || theme().radius)
+        .test_id(id)
+        .on_press(move |_: &PressEvent| ctx.run(id))
+        .child(text(label).text_xs().text_color(move || theme().muted_foreground))
 }
 
 fn bind(ctx: &Ctx, bindings: &[Binding], region: Region) {
@@ -645,7 +1073,16 @@ fn bind(ctx: &Ctx, bindings: &[Binding], region: Region) {
 pub fn shell() -> impl IntoElement {
     ui::install_theme();
     let args = crate::startup::args();
-    let document = match args.file.clone().map(Document::open) {
+    let session_file = data_dir().map(|d| d.join("session.json"));
+    // A folder on the command line opens it; no argument opens the last
+    // session's workspace and file.
+    let folder_arg = args.file.clone().filter(|p| p.is_dir());
+    let restored = match (&args.file, &session_file) {
+        (None, Some(file)) => Session::load(file),
+        _ => Session::default(),
+    };
+    let file = args.file.clone().filter(|p| !p.is_dir()).or_else(|| restored.file.clone().filter(|f| f.is_file()));
+    let document = match file.map(Document::open) {
         Some(Ok(doc)) => doc,
         Some(Err(e)) => {
             log::error!("{e}");
@@ -662,7 +1099,22 @@ pub fn shell() -> impl IntoElement {
             log::error!("restoring the draft: {e}");
         }
     }
-    let cwd = folder_of(document.path()).or_else(|| std::env::current_dir().ok());
+    if let Some(cursor) = restored.cursor.filter(|_| document.path().is_some()) {
+        let size = document.session.state().doc().content().size();
+        document.select(cursor.min(size), cursor.min(size));
+    }
+    let workspace_root = match (&folder_arg, &args.file) {
+        (Some(dir), _) => std::path::absolute(dir).ok(),
+        (None, Some(_)) => document.path().and_then(|p| workspace::root_for(&p)),
+        (None, None) => restored.workspace.clone().filter(|d| d.is_dir()).or_else(|| document.path().and_then(|p| workspace::root_for(&p))),
+    };
+    let sidebar = match restored.sidebar.as_deref() {
+        _ if folder_arg.is_some() => Some(Sidebar::Files),
+        Some("files") => Some(Sidebar::Files),
+        Some("outline") => Some(Sidebar::Outline),
+        _ => None,
+    };
+    let cwd = workspace_root.clone().or_else(|| folder_of(document.path())).or_else(|| std::env::current_dir().ok());
     let (settings_value, settings_problem) = settings::load_settings();
     let (profiles, profile_problems) = profiles::load(settings_value.as_ref());
     let (ai_config, ai_problems) = actions::load(settings_value.as_ref());
@@ -692,8 +1144,30 @@ pub fn shell() -> impl IntoElement {
             pending: Rc::new(RefCell::new(None)),
             shown: signal(None),
             next_id: Rc::new(std::cell::Cell::new(1)),
-            query: signal(String::new()),
         },
+        query: signal(String::new()),
+        workspace: signal(None),
+        files: signal(Vec::new()),
+        sidebar: signal(sidebar),
+        sidebar_focused: signal(false),
+        outline: signal(Vec::new()),
+        expanded: signal(Vec::new()),
+        collapsed: signal(Vec::new()),
+        tree_selected: signal(None),
+        files_ref: component_ref::<nsh_base::Tree>(),
+        outline_ref: component_ref::<nsh_base::Tree>(),
+        find: FindBar {
+            open: signal(false),
+            replace: signal(false),
+            query: signal(String::new()),
+            with: signal(String::new()),
+            status: signal((None, 0)),
+            mount: signal(0),
+        },
+        hits: signal(Vec::new()),
+        search_gen: Rc::new(Cell::new(0)),
+        session_file,
+        remembered: Rc::new(RefCell::new(String::new())),
         source_ref: component_ref::<nsh_base::Editor>(),
         recent: Rc::new(RefCell::new(recent)),
         draft,
@@ -712,6 +1186,19 @@ pub fn shell() -> impl IntoElement {
         ctx.say(problem.clone());
     }
     bind(&ctx, &bindings, Region::Global);
+    ctx.set_workspace(workspace_root);
+    ctx.refresh();
+
+    // A later launch hands its file or folder to this window.
+    {
+        let ctx = ctx.clone();
+        spawn(async move {
+            loop {
+                let launch = next_second_instance().await;
+                ctx.launched(launch);
+            }
+        });
+    }
 
     {
         let ctx = ctx.clone();
@@ -722,6 +1209,7 @@ pub fn shell() -> impl IntoElement {
     // A focused editor claims every keystroke, so the document's keys come
     // over it; they are bound only while it has the focus, which leaves
     // them to the program when a terminal has it.
+    let find_bindings = bindings.clone();
     let document_focused = ctx.document_focused;
     let document_keys = {
         let ctx = ctx.clone();
@@ -828,6 +1316,12 @@ pub fn shell() -> impl IntoElement {
         let ctx = ctx.clone();
         crate::doc::keys::set_hook(Some(Rc::new(move |key: &str| {
             if ctx.ai.shown.get_untracked().is_none() {
+                // Escape in the document closes the find bar.
+                if key == "escape" && ctx.find.open.get_untracked() {
+                    let ctx = ctx.clone();
+                    set_timeout(Duration::ZERO, move || ctx.close_find());
+                    return true;
+                }
                 return false;
             }
             let id = match key {
@@ -872,29 +1366,20 @@ pub fn shell() -> impl IntoElement {
                     .chain(ctx.ai.config.actions.iter().map(|a| CommandItem::new(format!("ai:action:{}", a.name), format!("AI: {}", a.name)).group("AI")))
                     .collect(),
                 PaletteMode::Agents => agent_items("", "Start in a new tab").collect(),
-                PaletteMode::Ask => Vec::new(),
-                PaletteMode::Recent => ctx
-                    .recent
-                    .borrow()
-                    .paths
-                    .iter()
-                    .map(|p| {
-                        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                        let dir = p.parent().map(|d| d.display().to_string()).unwrap_or_default();
-                        CommandItem::new(format!("recent:{}", p.display()), name).group(dir)
-                    })
-                    .collect(),
+                PaletteMode::Ask | PaletteMode::Files | PaletteMode::Headings | PaletteMode::Search => Vec::new(),
             };
             let placeholder = match mode {
                 PaletteMode::Commands => "Type a command",
-                PaletteMode::Recent => "Open a recent file",
+                PaletteMode::Files => "Go to a file by name",
+                PaletteMode::Headings => "Go to a heading",
+                PaletteMode::Search => "Search the folder's Markdown files",
                 PaletteMode::Agents => "Start an agent",
                 PaletteMode::Ask => "Tell the AI what to do with this text",
             };
             // Ask mode lists what was typed as an instruction, then the
             // actions it matches.
             let ask_items = {
-                let (query, config) = (ctx.ai.query, ctx.ai.config.clone());
+                let (query, config) = (ctx.query, ctx.ai.config.clone());
                 move || {
                     let q = query.get();
                     let q = q.trim();
@@ -914,18 +1399,85 @@ pub fn shell() -> impl IntoElement {
                     items
                 }
             };
+            // Recent files first, then the workspace's, ranked by the query.
+            let file_items = {
+                let ctx = ctx.clone();
+                move || {
+                    let query = ctx.query.get();
+                    let root = ctx.workspace.get();
+                    let files = ctx.files.get();
+                    let mut seen = HashSet::new();
+                    let mut candidates: Vec<(PathBuf, String)> = Vec::new();
+                    let shown = |path: &Path| match root.as_ref().and_then(|r| path.strip_prefix(r).ok()) {
+                        Some(relative) => relative.display().to_string(),
+                        None => path.display().to_string(),
+                    };
+                    for path in ctx.recent.borrow().paths.iter().filter(|p| p.is_file()) {
+                        if seen.insert(path.clone()) {
+                            candidates.push((path.clone(), shown(path)));
+                        }
+                    }
+                    if let Some(root) = &root {
+                        for file in &files {
+                            let path = root.join(file);
+                            if seen.insert(path.clone()) {
+                                candidates.push((path, file.display().to_string()));
+                            }
+                        }
+                    }
+                    fuzzy::rank(&query, candidates.iter().map(|c| c.1.as_str()))
+                        .into_iter()
+                        .take(200)
+                        .map(|i| CommandItem::new(format!("open:{}", candidates[i].0.display()), candidates[i].1.clone()))
+                        .collect::<Vec<_>>()
+                }
+            };
+            let heading_items = {
+                let (query, outline) = (ctx.query, ctx.outline);
+                move || {
+                    let query = query.get();
+                    let headings = outline.get();
+                    fuzzy::rank(&query, headings.iter().map(|h| h.text.as_str()))
+                        .into_iter()
+                        .map(|i| {
+                            let h = &headings[i];
+                            CommandItem::new(format!("heading:{}", h.pos), format!("{} {}", "#".repeat(h.level as usize), h.text))
+                        })
+                        .collect::<Vec<_>>()
+                }
+            };
+            let hit_items = {
+                let hits = ctx.hits;
+                move || {
+                    hits.get()
+                        .iter()
+                        .enumerate()
+                        .map(|(i, h)| CommandItem::new(format!("hit:{i}"), format!("{}:{}  {}", h.path.display(), h.line, h.text)))
+                        .collect::<Vec<_>>()
+                }
+            };
+            let own_items = mode != PaletteMode::Commands && mode != PaletteMode::Agents;
             let ask = mode == PaletteMode::Ask;
-            let query = ctx.ai.query;
+            let on_query = ctx.clone();
             let (close, close_too) = (ctx.clone(), ctx.clone());
             let on_select = ctx.clone();
             dialog().on_cancel(move || close.close_palette()).child(
                 view().flex_1().items_center().pt(px(80.0)).child(
                     command()
-                        .items(move || if ask { ask_items() } else { items.clone() })
-                        .filterable(!ask)
+                        .items(move || match mode {
+                            PaletteMode::Ask => ask_items(),
+                            PaletteMode::Files => file_items(),
+                            PaletteMode::Headings => heading_items(),
+                            PaletteMode::Search => hit_items(),
+                            _ => items.clone(),
+                        })
+                        .filterable(!own_items)
                         .on_query_change(move |q: &SharedString| {
-                            if ask {
-                                query.set(q.to_string());
+                            if own_items {
+                                on_query.query.set(q.to_string());
+                            }
+                            if mode == PaletteMode::Search {
+                                on_query.search(q.to_string());
                             }
                         })
                         .placeholder(placeholder)
@@ -937,7 +1489,7 @@ pub fn shell() -> impl IntoElement {
                             on_select.run(id);
                         })
                         .on_cancel(move || close_too.close_palette())
-                        .w(px(520.0))
+                        .w(px(if own_items && !ask { 640.0 } else { 520.0 }))
                         .rounded(move || theme().radius)
                         .border_1()
                         .border_color(move || theme().border)
@@ -1026,6 +1578,244 @@ pub fn shell() -> impl IntoElement {
         let palette = ctx.palette;
         move || palette.get().is_some()
     };
+
+    // A tree row: indented by depth, a chevron on folders.
+    let row = |entry: &TreeEntry| {
+        view()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .pl(px(entry.depth as f32 * 14.0))
+            .child(
+                text(if entry.folder { "›" } else { "" })
+                    .w(px(10.0))
+                    .text_xs()
+                    .text_color(move || theme().muted_foreground),
+            )
+            .child(text(entry.label.clone()).text_sm().truncate())
+    };
+    let row_class = "h-7 px-2 rounded-md justify-center selected:bg-accent focus-visible:ring-1 focus-visible:ring-ring";
+    let files_tree = {
+        let ctx = ctx.clone();
+        move || {
+            let (files, workspace, expanded, selected) = (ctx.files, ctx.workspace, ctx.expanded, ctx.tree_selected);
+            let open = ctx.clone();
+            let items = move || {
+                fn items(entries: Vec<workspace::Entry>) -> Vec<TreeItem> {
+                    entries
+                        .into_iter()
+                        .map(|e| {
+                            let item = TreeItem::new(e.path.to_string_lossy().into_owned(), e.name);
+                            match e.children {
+                                Some(children) => item.children(items(children)),
+                                None => item,
+                            }
+                        })
+                        .collect()
+                }
+                items(workspace::tree(&files.get()))
+            };
+            let empty = move || {
+                let message = match (workspace.get(), files.get().is_empty()) {
+                    (None, _) => "No folder is open: Open Folder…",
+                    (Some(_), true) => "No Markdown files here",
+                    _ => "",
+                };
+                text(message).text_xs().px_3().py_2().text_color(move || theme().muted_foreground)
+            };
+            view()
+                .flex_1()
+                .child(dynamic(empty))
+                .child(
+                    tree()
+                        .items(items)
+                        .expanded(move || Some(expanded.get()))
+                        .on_expanded_change(move |ids: &Vec<SharedString>| expanded.set(ids.clone()))
+                        .selected(move || selected.get())
+                        .on_selected_change(move |id: &SharedString| selected.set(Some(id.clone())))
+                        .on_action(move |id: &SharedString| {
+                            let Some(root) = open.workspace.get_untracked() else { return };
+                            let path = root.join(id.as_str());
+                            if path.is_file() {
+                                open.open_path(path);
+                            }
+                        })
+                        .item_class(row_class)
+                        .render_item(row)
+                        .accessibility_label("Files")
+                        .component_ref(&ctx.files_ref)
+                        .test_id("files")
+                        .list_class("p-1")
+                        .flex_1(),
+                )
+                .into_element()
+        }
+    };
+    let outline_tree = {
+        let ctx = ctx.clone();
+        move || {
+            let (outline, collapsed) = (ctx.outline, ctx.collapsed);
+            let items = move || {
+                fn nest(headings: &[Heading], at: &mut usize, level: u8) -> Vec<TreeItem> {
+                    let mut out = Vec::new();
+                    while let Some(h) = headings.get(*at).filter(|h| h.level > level) {
+                        *at += 1;
+                        let children = nest(headings, at, h.level);
+                        out.push(TreeItem::new(format!("heading:{}", h.pos), h.text.clone()).children(children));
+                    }
+                    out
+                }
+                nest(&outline.get(), &mut 0, 0)
+            };
+            let all = move || outline.get().iter().map(|h| SharedString::from(format!("heading:{}", h.pos))).collect::<Vec<_>>();
+            let (go, act) = (ctx.clone(), ctx.clone());
+            view()
+                .flex_1()
+                .child(dynamic(move || {
+                    let message = if outline.get().is_empty() { "No headings" } else { "" };
+                    text(message).text_xs().px_3().py_2().text_color(move || theme().muted_foreground)
+                }))
+                .child(
+                    tree()
+                        .items(items)
+                        .expanded(move || {
+                            let collapsed = collapsed.get();
+                            Some(all().into_iter().filter(|id| !collapsed.contains(id)).collect())
+                        })
+                        .on_expanded_change(move |ids: &Vec<SharedString>| {
+                            collapsed.set(all().into_iter().filter(|id| !ids.contains(id)).collect());
+                        })
+                        // Moving through the outline shows each heading;
+                        // Return goes there.
+                        .on_selected_change(move |id: &SharedString| {
+                            if let Some(pos) = id.strip_prefix("heading:").and_then(|p| p.parse().ok()) {
+                                go.document.go_to_heading(pos);
+                            }
+                        })
+                        .on_action(move |id: &SharedString| act.run(id))
+                        .item_class(row_class)
+                        .render_item(row)
+                        .accessibility_label("Outline")
+                        .component_ref(&ctx.outline_ref)
+                        .test_id("outline")
+                        .list_class("p-1")
+                        .flex_1(),
+                )
+                .into_element()
+        }
+    };
+    let sidebar_view = {
+        let ctx = ctx.clone();
+        let area = element_ref();
+        let focused = ctx.sidebar_focused;
+        area.on_focus_in(move || focused.set(true));
+        area.on_focus_out(move || focused.set(false));
+        let shown = ctx.sidebar;
+        let tab = {
+            let ctx = ctx.clone();
+            move |label: &'static str, what: Sidebar| {
+                let ctx = ctx.clone();
+                view()
+                    .px_2()
+                    .h(px(28.0))
+                    .justify_center()
+                    .test_id(&format!("sidebar-{}", what.name()))
+                    .on_press(move |_: &PressEvent| ctx.show_sidebar(what))
+                    .child(text(label).text_xs().text_color(move || {
+                        if shown.get() == Some(what) { theme().foreground } else { theme().muted_foreground }
+                    }))
+            }
+        };
+        view()
+            .flex_1()
+            .element_ref(&area)
+            .border_r_1()
+            .border_color(move || theme().border)
+            .child(view().flex_row().px_2().gap_1().child(tab("Files", Sidebar::Files)).child(tab("Outline", Sidebar::Outline)))
+            .child(dynamic(move || if shown.get() == Some(Sidebar::Outline) { untracked(&outline_tree) } else { untracked(&files_tree) }))
+    };
+
+    let find_bar = {
+        let ctx = ctx.clone();
+        move || {
+            ctx.find.mount.get();
+            let find = ctx.find;
+            let (on_change, on_submit, on_key) = (ctx.clone(), ctx.clone(), ctx.clone());
+            let query = find_field()
+                .default_value(find.query.get_untracked())
+                .placeholder("Find")
+                .auto_focus(true)
+                .test_id("find-query")
+                .on_change(move |q: &str| {
+                    on_change.find.query.set(q.to_owned());
+                    on_change.document.find(q);
+                    on_change.update_find_status();
+                })
+                .on_submit(move |_: &str| on_submit.find_step(true))
+                .on_key_press(move |key: &str| {
+                    if key == "Escape" {
+                        on_key.close_find();
+                    }
+                });
+            let status = move || {
+                let (current, count) = find.status.get();
+                match (current, count) {
+                    _ if find.query.get().is_empty() => String::new(),
+                    (_, 0) => "No results".to_owned(),
+                    (Some(at), n) => format!("{at} of {n}"),
+                    (None, n) => format!("{n} found"),
+                }
+            };
+            let replace_row = {
+                let ctx = ctx.clone();
+                move || {
+                    let (on_change, on_submit, on_key) = (ctx.clone(), ctx.clone(), ctx.clone());
+                    let with = find_field()
+                        .default_value(find.with.get_untracked())
+                        .placeholder("Replace with")
+                        .test_id("find-with")
+                        .on_change(move |w: &str| on_change.find.with.set(w.to_owned()))
+                        .on_submit(move |_: &str| on_submit.replace_current())
+                        .on_key_press(move |key: &str| {
+                            if key == "Escape" {
+                                on_key.close_find();
+                            }
+                        });
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(with)
+                        .child(find_button(&ctx, "Replace", "find::ReplaceOne"))
+                        .child(find_button(&ctx, "All", "find::ReplaceAll"))
+                }
+            };
+            view()
+                .gap_2()
+                .pt_3()
+                .pb_2()
+                .test_id("find-bar")
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(query)
+                        .child(text(status).test_id("find-status").text_xs().w(px(72.0)).text_color(move || theme().muted_foreground))
+                        .child(find_button(&ctx, "Close", "find::Close")),
+                )
+                .child(when(find.replace, replace_row))
+                .into_element()
+        }
+    };
+    let find_keys = {
+        let ctx = ctx.clone();
+        let bindings = find_bindings;
+        move || {
+            bind(&ctx, &bindings, Region::Find);
+            view()
+        }
+    };
     let title = {
         let (title, dirty, source_mode) = (ctx.title, ctx.dirty, ctx.source_mode);
         move || {
@@ -1059,8 +1849,27 @@ pub fn shell() -> impl IntoElement {
         .child(
             h_resizable()
                 .flex_1()
+                .child(
+                    resizable_panel()
+                        .size(px(250.0))
+                        .min_size(px(160.0))
+                        .visible({
+                            let sidebar = ctx.sidebar;
+                            move || sidebar.get().is_some()
+                        })
+                        .child(sidebar_view),
+                )
                 .child(resizable_panel().child(
-                    view().flex_1().items_center().child(view().flex_1().w_full().max_w(px(ui::COLUMN_WIDTH)).px_8().child(document_view).child(dynamic(preview))),
+                    view().flex_1().items_center().child(
+                        view()
+                            .flex_1()
+                            .w_full()
+                            .max_w(px(ui::COLUMN_WIDTH))
+                            .px_8()
+                            .child(when(ctx.find.open, find_bar))
+                            .child(document_view)
+                            .child(dynamic(preview)),
+                    ),
                 ))
                 .child(resizable_panel().size(px(460.0)).min_size(px(240.0)).visible(ctx.panel_shown).child(panel.view())),
         )
@@ -1073,6 +1882,7 @@ pub fn shell() -> impl IntoElement {
                 .text_color(move || theme().muted_foreground),
         )
         .child(when(document_focused, document_keys))
+        .child(when(ctx.find.open, find_keys))
         .child(when(palette_open, palette))
         .child(when(compare_open, compare))
 }

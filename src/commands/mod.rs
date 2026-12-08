@@ -24,6 +24,8 @@ pub enum Region {
     Global,
     /// While the document (rich text or source) has the focus.
     Document,
+    /// While the find bar shows, wherever the focus is.
+    Find,
 }
 
 /// A command: what the palette shows and what keys run it.
@@ -40,6 +42,10 @@ const fn global(id: &'static str, label: &'static str, group: &'static str, keys
     Spec { id, label, group, keys, region: Region::Global }
 }
 
+const fn find(id: &'static str, label: &'static str, group: &'static str, keys: &'static [&'static str]) -> Spec {
+    Spec { id, label, group, keys, region: Region::Find }
+}
+
 const fn document(id: &'static str, label: &'static str, group: &'static str, keys: &'static [&'static str]) -> Spec {
     Spec { id, label, group, keys, region: Region::Document }
 }
@@ -52,7 +58,16 @@ pub const COMMANDS: &[Spec] = &[
     document("file::Open", "Open File…", "File", &["mod+o"]),
     document("file::Save", "Save", "File", &["mod+s"]),
     document("file::SaveAs", "Save As…", "File", &["mod+shift+s"]),
-    document("file::QuickOpen", "Open Recent…", "File", &["mod+p"]),
+    document("file::QuickOpen", "Go to File…", "File", &["mod+p"]),
+    document("file::OpenFolder", "Open Folder…", "File", &[]),
+    document("go::Heading", "Go to Heading…", "Go", &["mod+shift+o"]),
+    document("search::InFiles", "Search in Files…", "Go", &["mod+shift+f"]),
+    document("find::Find", "Find", "Edit", &["mod+f"]),
+    document("find::Replace", "Replace", "Edit", &["mod+h"]),
+    find("find::Next", "Find Next", "Edit", &["f3"]),
+    find("find::Previous", "Find Previous", "Edit", &["shift+f3"]),
+    find("find::ReplaceAll", "Replace All", "Edit", &["mod+alt+enter"]),
+    find("find::Close", "Close the Find Bar", "Edit", &[]),
     document("file::RevealSettings", "Open Settings Folder", "File", &[]),
     document("edit::Paragraph", "Paragraph", "Format", &["mod+0"]),
     document("edit::Heading1", "Heading 1", "Format", &["mod+1"]),
@@ -73,6 +88,9 @@ pub const COMMANDS: &[Spec] = &[
     document("edit::Table", "Insert Table", "Format", &["mod+t"]),
     document("edit::HorizontalRule", "Horizontal Rule", "Format", &[]),
     document("view::ToggleSourceMode", "Toggle Source Mode", "View", &["mod+/"]),
+    global("view::ToggleSidebar", "Toggle Sidebar", "View", &["mod+shift+l"]),
+    global("view::ShowFiles", "Show Files", "View", &["mod+shift+e"]),
+    global("view::ShowOutline", "Show Outline", "View", &[]),
     global("view::ToggleAgentPanel", "Toggle Agent Panel", "View", &["ctrl+`"]),
     global("view::FocusDocument", "Focus Document", "View", &[]),
     global("view::FocusAgentPanel", "Focus Agent Panel", "View", &[]),
