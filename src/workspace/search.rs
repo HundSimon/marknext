@@ -24,7 +24,26 @@ fn has_program(name: &str) -> bool {
 
 /// The lines under `root` that hold `query`.
 pub fn search(root: &Path, query: &str) -> Result<Vec<Hit>, String> {
-    let mut command = if has_program("rg") {
+    let tool = if has_program("rg") {
+        Tool::Rg
+    } else if has_program("grep") {
+        Tool::Grep
+    } else {
+        Tool::Here
+    };
+    search_with(tool, root, query)
+}
+
+/// What searches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tool {
+    Rg,
+    Grep,
+    Here,
+}
+
+fn search_with(tool: Tool, root: &Path, query: &str) -> Result<Vec<Hit>, String> {
+    let mut command = if tool == Tool::Rg {
         let mut c = crate::platform::command("rg");
         c.args(["--null", "--line-number", "--no-heading", "--color", "never", "--fixed-strings", "--smart-case"]);
         c.args(["--max-count", "20", "--max-columns", "400"]);
@@ -32,9 +51,12 @@ pub fn search(root: &Path, query: &str) -> Result<Vec<Hit>, String> {
             c.arg("--glob").arg(format!("*.{ext}"));
         }
         c
-    } else if has_program("grep") {
+    } else if tool == Tool::Grep {
         let mut c = crate::platform::command("grep");
-        c.args(["-r", "-n", "-I", "-Z", "-F", "-m", "20", "--exclude-dir=.*", "--exclude-dir=node_modules", "--exclude-dir=target"]);
+        // `.?*`, not `.*`: GNU grep 3.8 and later match the pattern against
+        // the `.` searched too, and would skip everything. `--null`, not
+        // `-Z`, which is "decompress" to macOS's grep.
+        c.args(["-r", "-n", "-I", "--null", "-F", "-m", "20", "--exclude-dir=.?*", "--exclude-dir=node_modules", "--exclude-dir=target"]);
         if !query.chars().any(char::is_uppercase) {
             c.arg("-i");
         }
@@ -112,20 +134,22 @@ mod tests {
     fn finds_lines_in_markdown_files_only() {
         let dir = std::env::temp_dir().join(format!("marknext-search-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::create_dir_all(dir.join(".hidden")).unwrap();
         std::fs::write(dir.join("a.md"), "one\nNeedle here\n").unwrap();
         std::fs::write(dir.join("sub/b.md"), "a needle\n").unwrap();
         std::fs::write(dir.join("c.txt"), "needle\n").unwrap();
-        let mut hits = search(&dir, "needle").unwrap();
-        hits.sort_by(|a, b| a.path.cmp(&b.path));
-        assert_eq!(hits.len(), 2, "{hits:?}");
-        assert_eq!((hits[0].path.to_str(), hits[0].line), (Some("a.md"), 2));
-        // Capitals make it match case.
-        assert_eq!(search(&dir, "Needle").unwrap().len(), 1);
-        // The same without a program.
-        let mut here = search_here(&dir, "needle");
-        here.sort_by(|a, b| a.path.cmp(&b.path));
-        assert_eq!(here, hits);
-        assert_eq!(search_here(&dir, "Needle").len(), 1);
+        std::fs::write(dir.join(".hidden/d.md"), "needle\n").unwrap();
+        // Every tool installed here, and the one that needs none.
+        let tools = [(Tool::Rg, "rg"), (Tool::Grep, "grep"), (Tool::Here, "")];
+        for (tool, _) in tools.into_iter().filter(|(_, program)| program.is_empty() || has_program(program)) {
+            let mut hits = search_with(tool, &dir, "needle").unwrap();
+            hits.sort_by(|a, b| a.path.cmp(&b.path));
+            assert_eq!(hits.len(), 2, "{tool:?}: {hits:?}");
+            assert_eq!((hits[0].path.to_str(), hits[0].line, hits[0].text.as_str()), (Some("a.md"), 2, "Needle here"), "{tool:?}");
+            assert_eq!(hits[1].path, Path::new("sub").join("b.md"), "{tool:?}");
+            // Capitals make it match case.
+            assert_eq!(search_with(tool, &dir, "Needle").unwrap().len(), 1, "{tool:?}");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
