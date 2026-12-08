@@ -11,6 +11,8 @@
 //! starting with `-` removes that key's binding to it:
 //! `{ "key": "mod+p", "command": "-file::QuickOpen" }`.
 
+pub mod fuzzy;
+
 use std::path::Path;
 
 use serde_json::Value;

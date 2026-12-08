@@ -11,6 +11,7 @@ mod shell;
 pub mod startup;
 pub mod term;
 mod ui;
+pub mod workspace;
 
 use nsh_core::{
     desktop::{TitleBarOptions, TitleBarStyle, WindowAttributes},

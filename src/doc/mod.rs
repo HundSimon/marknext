@@ -7,6 +7,7 @@
 //! changed.
 
 pub mod disk;
+pub mod find;
 mod flash;
 pub mod keys;
 pub mod merge;
@@ -20,7 +21,7 @@ use std::{
 
 use nsh_base::rich_editor::{
     model::{Fragment, Node},
-    state::{EditorState, EditorStateConfig},
+    state::{EditorState, EditorStateConfig, TextSelection, Transaction},
     view::{EditorSession, NodeViews},
 };
 
@@ -85,6 +86,15 @@ fn block_lines(doc: &Node, source: &Source) -> Vec<Option<(usize, usize)>> {
         .collect()
 }
 
+/// A heading of the document, for the outline and Go to Heading.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Heading {
+    pub level: u8,
+    pub text: String,
+    /// Where its block starts.
+    pub pos: usize,
+}
+
 /// What the file on disk did since the last look.
 #[derive(Debug, PartialEq, Eq)]
 pub enum DiskChange {
@@ -109,6 +119,7 @@ fn state(doc: Node) -> Result<EditorState, String> {
         let mut plugins = vec![keys::plugin()];
         plugins.extend(markdown::plugins());
         plugins.push(flash::plugin());
+        plugins.push(find::plugin());
         plugins
     })).map_err(|e| format!("{e:?}"))
 }
@@ -416,6 +427,157 @@ impl Document {
     }
 
     /// Ends the highlight on blocks a reload changed.
+    /// The top-level headings, in order.
+    pub fn headings(&self) -> Vec<Heading> {
+        let state = self.session.state();
+        let mut pos = 0;
+        let mut out = Vec::new();
+        for node in state.doc().content().iter() {
+            if node.ty().name() == "heading" {
+                let level = node.attrs().get("level").and_then(serde_json::Value::as_u64).unwrap_or(1) as u8;
+                out.push(Heading { level, text: node.text_content(), pos });
+            }
+            pos += node.node_size();
+        }
+        out
+    }
+
+    /// Applies `tr` with the view scrolled to its selection, keeping it
+    /// out of the undo history when it changes no text.
+    fn show(&self, state: &EditorState, mut tr: Transaction) {
+        tr.scroll_into_view();
+        if !tr.doc_changed() {
+            tr.set_meta("addToHistory", serde_json::Value::Bool(false));
+        }
+        match state.apply(tr) {
+            Ok(next) => self.session.update_state(next),
+            Err(e) => log::warn!("{e:?}"),
+        }
+    }
+
+    /// Selects `from..to` and scrolls to it.
+    pub fn select(&self, from: usize, to: usize) {
+        let state = self.session.state();
+        let mut tr = state.tr();
+        tr.set_selection(TextSelection::create(state.doc(), from, Some(to)));
+        self.show(&state, tr);
+    }
+
+    /// Puts the cursor at the start of the heading whose block starts at
+    /// `pos`.
+    pub fn go_to_heading(&self, pos: usize) {
+        self.select(pos + 1, pos + 1);
+    }
+
+    /// Goes to line `line` (from 1) of the Markdown, selecting `needle`
+    /// there when it is in that block: the occurrence on that line, as the
+    /// lines before it in the block count them.
+    pub fn go_to_line(&self, line: usize, needle: &str) {
+        let state = self.session.state();
+        let doc = state.doc().clone();
+        let (text, source) = markdown::serialize(&doc, &self.lock().source);
+        let lines = block_lines(&doc, &source);
+        let index = lines
+            .iter()
+            .position(|l| l.is_some_and(|(_, end)| end >= line))
+            .unwrap_or(doc.child_count().saturating_sub(1));
+        let start: usize = (0..index).map(|i| doc.child(i).node_size()).sum();
+        let end = start + doc.child(index).node_size();
+        let (first_line, _) = lines[index].unwrap_or((line, line));
+        let fold = !needle.chars().any(char::is_uppercase);
+        let before: String = text.lines().skip(first_line - 1).take(line.saturating_sub(first_line)).collect::<Vec<_>>().join("\n");
+        let before = if fold { before.to_lowercase() } else { before };
+        let wanted = if fold { needle.to_lowercase() } else { needle.to_owned() };
+        let skip = if wanted.is_empty() { 0 } else { before.matches(&wanted).count() };
+        let found: Vec<(usize, usize)> =
+            if needle.is_empty() { Vec::new() } else { find::matches(&doc, needle).into_iter().filter(|&(f, t)| f >= start && t <= end).collect() };
+        match found.get(skip).or(found.last()) {
+            Some(&(from, to)) => self.select(from, to),
+            None => self.select(start + 1, start + 1),
+        }
+    }
+
+    /// Highlights `query` (nothing when empty), the match at or after the
+    /// cursor current.
+    pub fn find(&self, query: &str) {
+        let state = self.session.state();
+        let from = state.selection().from();
+        let current = find::matches(state.doc(), query).iter().position(|&(f, _)| f >= from).unwrap_or(0);
+        let mut tr = state.tr();
+        tr.set_meta(find::SET, serde_json::json!({ "query": query, "current": current }));
+        tr.set_meta("addToHistory", serde_json::Value::Bool(false));
+        if let Ok(next) = state.apply(tr) {
+            self.session.update_state(next);
+        }
+    }
+
+    /// The current match (from 1) and how many there are.
+    pub fn find_status(&self) -> (Option<usize>, usize) {
+        let found = find::found(&self.session.state());
+        (found.current.map(|c| c + 1), found.matches.len())
+    }
+
+    /// Makes the next (or previous) match current, selects it and scrolls
+    /// to it.
+    pub fn find_step(&self, forward: bool) {
+        let state = self.session.state();
+        let found = find::found(&state);
+        let count = found.matches.len();
+        if count == 0 {
+            return;
+        }
+        let next = match found.current {
+            Some(c) if forward => (c + 1) % count,
+            Some(c) => (c + count - 1) % count,
+            None => 0,
+        };
+        self.find_select(&state, state.tr(), &found.query, next, found.matches[next]);
+    }
+
+    fn find_select(&self, state: &EditorState, mut tr: Transaction, query: &str, index: usize, (from, to): (usize, usize)) {
+        tr.set_meta(find::SET, serde_json::json!({ "query": query, "current": index }));
+        tr.set_selection(TextSelection::create(tr.doc(), from, Some(to)));
+        self.show(state, tr);
+    }
+
+    /// Replaces the current match with `with` and makes the next one
+    /// current; false when there is none.
+    pub fn replace_current(&self, with: &str) -> bool {
+        let state = self.session.state();
+        let found = find::found(&state);
+        let Some(current) = found.current else { return false };
+        let (from, to) = found.matches[current];
+        let mut tr = state.tr();
+        tr.insert_text(with, Some(from), Some(to));
+        let rest = find::matches(tr.doc(), &found.query);
+        let after = tr.mapping.map(to, 1);
+        match rest.iter().position(|&(f, _)| f >= after).or(if rest.is_empty() { None } else { Some(0) }) {
+            Some(next) => {
+                tr.set_meta(find::SET, serde_json::json!({ "query": found.query, "current": next }));
+                let (f, t) = rest[next];
+                tr.set_selection(TextSelection::create(tr.doc(), f, Some(t)));
+                self.show(&state, tr);
+            }
+            None => self.show(&state, tr),
+        }
+        true
+    }
+
+    /// Replaces every match with `with` as one undoable step; how many.
+    pub fn replace_all(&self, with: &str) -> usize {
+        let state = self.session.state();
+        let found = find::found(&state);
+        if found.matches.is_empty() {
+            return 0;
+        }
+        let mut tr = state.tr();
+        for &(from, to) in found.matches.iter().rev() {
+            tr.insert_text(with, Some(from), Some(to));
+        }
+        self.show(&state, tr);
+        found.matches.len()
+    }
+
     pub fn clear_flash(&self) {
         let state = self.session.state();
         if !flash::shown(&state) {
@@ -633,6 +795,48 @@ mod block_tests {
         let blocks = document.selected_blocks().unwrap();
         document.put_blocks(&blocks, "nouveau [lien][r]", false).unwrap();
         assert_eq!(document.markdown(), "nouveau [lien][r]\n\n[r]: https://example.com\n");
+    }
+
+    fn selected(document: &Document) -> String {
+        let state = document.session.state();
+        let selection = state.selection();
+        state.doc().text_between(selection.from(), selection.to(), None, None)
+    }
+
+    #[test]
+    fn find_steps_through_matches_and_replaces_them() {
+        let document = doc("# Cats\n\nOne cat, two cats.\n\nNo dogs.\n");
+        document.find("cat");
+        assert_eq!(document.find_status(), (Some(1), 3));
+        document.find_step(true);
+        assert_eq!((document.find_status(), selected(&document).as_str()), ((Some(2), 3), "cat"));
+        document.find_step(false);
+        document.find_step(false);
+        assert_eq!(document.find_status(), (Some(3), 3));
+        assert!(document.replace_current("dog"));
+        assert_eq!(document.markdown(), "# Cats\n\nOne cat, two dogs.\n\nNo dogs.\n");
+        assert_eq!(document.find_status(), (Some(1), 2));
+        assert_eq!(document.replace_all("bird"), 2);
+        assert_eq!(document.markdown(), "# birds\n\nOne bird, two dogs.\n\nNo dogs.\n");
+        assert_eq!(document.find_status(), (None, 0));
+        // One step back.
+        document.session.run(&markdown::command("undo", &serde_json::Value::Null).unwrap());
+        assert_eq!(document.markdown(), "# Cats\n\nOne cat, two dogs.\n\nNo dogs.\n");
+        document.find("");
+        assert_eq!(document.find_status(), (None, 0));
+    }
+
+    #[test]
+    fn going_to_a_line_selects_the_match_on_it() {
+        let document = doc("# A\n\n- one x\n- two x\n- three x\n\nlast\n");
+        document.go_to_line(4, "x");
+        let state = document.session.state();
+        let from = state.selection().from();
+        assert_eq!(selected(&document), "x");
+        assert_eq!(state.doc().text_between(from - 4, from, None, None), "two ");
+        document.go_to_line(7, "");
+        assert_eq!(document.session.state().selection().resolved_from().index(0), 2);
+        assert_eq!(document.headings(), vec![Heading { level: 1, text: "A".into(), pos: 0 }]);
     }
 
     #[test]
