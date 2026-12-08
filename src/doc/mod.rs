@@ -7,6 +7,8 @@
 //! changed.
 
 pub mod disk;
+mod flash;
+pub mod merge;
 
 use std::{
     fs,
@@ -33,6 +35,9 @@ struct Inner {
     synced_text: String,
     /// The file's stamp after that read or write.
     stamp: Option<Stamp>,
+    /// The file's text when it changed in a way that conflicts with
+    /// unsaved edits, until one side is chosen.
+    theirs: Option<String>,
 }
 
 /// The open document. Clones share it.
@@ -61,7 +66,11 @@ pub enum DiskChange {
     /// Another program wrote it and the document had no unsaved edits:
     /// the document now shows the new text.
     Reloaded,
-    /// Another program wrote it while the document has unsaved edits.
+    /// Another program wrote it while the document had unsaved edits, to
+    /// other blocks: both are in the document now.
+    Merged,
+    /// Another program changed blocks the unsaved edits changed too:
+    /// [`Document::keep_mine`] or [`Document::take_theirs`] decides.
     Conflict,
     /// The file is gone.
     Removed,
@@ -69,7 +78,11 @@ pub enum DiskChange {
 
 fn state(doc: Node) -> Result<EditorState, String> {
     let schema = doc.ty().schema().clone();
-    EditorState::create(EditorStateConfig::new(schema).doc(doc).plugins(markdown::plugins())).map_err(|e| format!("{e:?}"))
+    EditorState::create(EditorStateConfig::new(schema).doc(doc).plugins({
+        let mut plugins = markdown::plugins();
+        plugins.push(flash::plugin());
+        plugins
+    })).map_err(|e| format!("{e:?}"))
 }
 
 fn read(path: &Path) -> Result<String, String> {
@@ -89,7 +102,7 @@ impl Document {
         let stamp = path.as_deref().and_then(Stamp::of);
         Ok(Document {
             session: EditorSession::new(state, NodeViews::new()),
-            inner: Arc::new(Mutex::new(Inner { path, source, synced, synced_text: text.to_owned(), stamp })),
+            inner: Arc::new(Mutex::new(Inner { path, source, synced, synced_text: text.to_owned(), stamp, theirs: None })),
         })
     }
 
@@ -114,6 +127,7 @@ impl Document {
         inner.path = path;
         inner.source = source;
         inner.synced_text = text.to_owned();
+        inner.theirs = None;
         drop(inner);
         self.session.update_state(state);
         Ok(())
@@ -182,6 +196,22 @@ impl Document {
 
     /// Writes the document to `path`, which becomes its file.
     pub fn save_to(&self, path: PathBuf) -> Result<PathBuf, String> {
+        let conflict = || Err("The file changed on disk where you edited too: keep yours or take the file's".to_owned());
+        let same_file = self.path().as_ref() == Some(&path);
+        if same_file && self.lock().theirs.is_some() {
+            return conflict();
+        }
+        // Another program wrote the file since we last looked: its changes
+        // are merged in first, never written over.
+        let known = self.lock().stamp;
+        if same_file && known.is_some() && let Some(now) = Stamp::of(&path).filter(|now| Some(*now) != known) {
+            let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            if text == self.lock().synced_text {
+                self.lock().stamp = Some(now);
+            } else if self.merge(&text, now)? == DiskChange::Conflict {
+                return conflict();
+            }
+        }
         let doc = self.session.state().doc().clone();
         let mut inner = self.lock();
         let (text, source) = markdown::serialize(&doc, &inner.source);
@@ -206,6 +236,16 @@ impl Document {
     /// lets a writer that truncates and then writes finish.
     pub fn check_disk(&self, pending: &mut Option<Stamp>) -> DiskChange {
         let Some(path) = self.path() else { return DiskChange::None };
+        // Edits undone while a conflict waited: nothing of ours is left.
+        if self.lock().theirs.is_some() && !self.is_dirty() {
+            return match self.take_theirs() {
+                Ok(()) => DiskChange::Reloaded,
+                Err(e) => {
+                    log::error!("reloading {}: {e}", path.display());
+                    DiskChange::None
+                }
+            };
+        }
         let now = Stamp::of(&path);
         let known = self.lock().stamp;
         if now == known {
@@ -222,20 +262,92 @@ impl Document {
         *pending = None;
         let Ok(text) = fs::read_to_string(&path) else { return DiskChange::None };
         if text == self.lock().synced_text {
-            self.lock().stamp = Some(now);
+            let mut inner = self.lock();
+            inner.stamp = Some(now);
+            inner.theirs = None;
             return DiskChange::None;
         }
-        if self.is_dirty() {
-            // Merging lands in milestone 2; until then the file waits.
-            self.lock().stamp = Some(now);
-            return DiskChange::Conflict;
+        let result = if self.is_dirty() { self.merge(&text, now) } else { self.apply_text(&text, Some(now)).map(|()| DiskChange::Reloaded) };
+        result.unwrap_or_else(|e| {
+            log::error!("reloading {}: {e}", path.display());
+            DiskChange::None
+        })
+    }
+
+    /// Merges the file's new `text` into a document with unsaved edits, at
+    /// block level against the text both started from.
+    fn merge(&self, text: &str, stamp: Stamp) -> Result<DiskChange, String> {
+        let state = self.session.state();
+        let doc = state.doc().clone();
+        let schema = doc.ty().schema().clone();
+        let base_text = self.lock().synced_text.clone();
+        let (base, _) = markdown::parse(&schema, &base_text)?;
+        let (theirs, source) = markdown::parse(&schema, text)?;
+        let blocks = |d: &Node| d.content().iter().cloned().collect::<Vec<Node>>();
+        let (base_blocks, mine_blocks, their_blocks) = (blocks(&base), blocks(&doc), blocks(&theirs));
+        let Some(picks) = merge::merge3(&base_blocks, &mine_blocks, &their_blocks) else {
+            let mut inner = self.lock();
+            inner.theirs = Some(text.to_owned());
+            inner.stamp = Some(stamp);
+            return Ok(DiskChange::Conflict);
+        };
+        let merged: Vec<Node> = picks
+            .iter()
+            .map(|p| match *p {
+                merge::Pick::Mine(i) => mine_blocks[i].clone(),
+                merge::Pick::Theirs(i) => their_blocks[i].clone(),
+            })
+            .collect();
+        let next = replace_blocks(&state, &merged, true)?;
+        let mut inner = self.lock();
+        // The file's text is now what the document started from; the
+        // edits still to save are ours, written against its bytes.
+        inner.source = source;
+        inner.synced = theirs;
+        inner.synced_text = text.to_owned();
+        inner.stamp = Some(stamp);
+        inner.theirs = None;
+        drop(inner);
+        if let Some(next) = next {
+            self.session.update_state(next);
         }
-        match self.apply_text(&text, Some(now)) {
-            Ok(()) => DiskChange::Reloaded,
-            Err(e) => {
-                log::error!("reloading {}: {e}", path.display());
-                DiskChange::None
-            }
+        Ok(DiskChange::Merged)
+    }
+
+    pub fn has_conflict(&self) -> bool {
+        self.lock().theirs.is_some()
+    }
+
+    /// The document's and the file's Markdown while they conflict.
+    pub fn conflict(&self) -> Option<(String, String)> {
+        let theirs = self.lock().theirs.clone()?;
+        Some((self.markdown(), theirs))
+    }
+
+    /// Ends a conflict by writing the document over the file.
+    pub fn keep_mine(&self) -> Result<PathBuf, String> {
+        self.lock().theirs = None;
+        self.save()
+    }
+
+    /// Ends a conflict by taking the file's text, as one undoable step.
+    pub fn take_theirs(&self) -> Result<(), String> {
+        let Some(text) = self.lock().theirs.take() else { return Ok(()) };
+        let stamp = self.path().as_deref().and_then(Stamp::of);
+        self.apply_text(&text, stamp)
+    }
+
+    /// Ends the highlight on blocks a reload changed.
+    pub fn clear_flash(&self) {
+        let state = self.session.state();
+        if !flash::shown(&state) {
+            return;
+        }
+        let mut tr = state.tr();
+        tr.set_meta(flash::CLEAR, serde_json::Value::Bool(true));
+        tr.set_meta("addToHistory", serde_json::Value::Bool(false));
+        if let Ok(next) = state.apply(tr) {
+            self.session.update_state(next);
         }
     }
 
@@ -248,45 +360,154 @@ impl Document {
 
     /// Replaces the blocks that differ from `text` in one undoable step,
     /// keeping the cursor where the text around it did not change. With a
-    /// stamp, `text` is the file's new content.
+    /// stamp, `text` is the file's new content, and the blocks it changed
+    /// are highlighted for a moment.
     fn apply_text(&self, text: &str, stamp: Option<Stamp>) -> Result<(), String> {
         let state = self.session.state();
         let old = state.doc().clone();
         let (new, mut source) = markdown::parse(old.ty().schema(), text)?;
-        let (old_count, new_count) = (old.child_count(), new.child_count());
-        let prefix = (0..old_count.min(new_count)).take_while(|&i| old.child(i) == new.child(i)).count();
-        let suffix = (0..(old_count - prefix).min(new_count - prefix))
-            .take_while(|&i| old.child(old_count - 1 - i) == new.child(new_count - 1 - i))
-            .count();
-        let offset = |doc: &Node, index: usize| (0..index).map(|i| doc.child(i).node_size()).sum::<usize>();
-        let from = offset(&old, prefix);
-        let to = offset(&old, old_count - suffix);
-        let middle: Vec<Node> = (prefix..new_count - suffix).map(|i| new.child(i).clone()).collect();
-        if from == to && middle.is_empty() {
-            let mut inner = self.lock();
-            source.retarget(&old);
-            inner.source = source;
-            if let Some(stamp) = stamp {
-                inner.synced_text = text.to_owned();
-                inner.stamp = Some(stamp);
-            }
-            return Ok(());
-        }
-        let mut tr = state.tr();
-        tr.replace_with(from, to, Fragment::from(middle)).map_err(|e| format!("{e:?}"))?;
-        tr.set_meta("marknext:reload", serde_json::Value::Bool(true));
-        let next = state.apply(tr).map_err(|e| format!("{e:?}"))?;
+        let blocks: Vec<Node> = new.content().iter().cloned().collect();
+        let next = replace_blocks(&state, &blocks, stamp.is_some())?;
         // The source map points at the nodes the editor now holds.
-        source.retarget(next.doc());
+        source.retarget(next.as_ref().map_or(&old, |n| n.doc()));
         let mut inner = self.lock();
         inner.source = source;
         if let Some(stamp) = stamp {
-            inner.synced = next.doc().clone();
+            if let Some(next) = &next {
+                inner.synced = next.doc().clone();
+            }
             inner.synced_text = text.to_owned();
             inner.stamp = Some(stamp);
+            inner.theirs = None;
         }
         drop(inner);
-        self.session.update_state(next);
+        if let Some(next) = next {
+            self.session.update_state(next);
+        }
         Ok(())
+    }
+}
+
+/// `state` with its top-level blocks made `new`, in one undoable step that
+/// replaces only the stretch between their common ends; `None` when they
+/// are the same. `flash` highlights the replaced stretch.
+fn replace_blocks(state: &EditorState, new: &[Node], flash: bool) -> Result<Option<EditorState>, String> {
+    let old = state.doc();
+    let (old_count, new_count) = (old.child_count(), new.len());
+    let prefix = (0..old_count.min(new_count)).take_while(|&i| old.child(i) == &new[i]).count();
+    let suffix = (0..(old_count - prefix).min(new_count - prefix))
+        .take_while(|&i| old.child(old_count - 1 - i) == &new[new_count - 1 - i])
+        .count();
+    let from: usize = (0..prefix).map(|i| old.child(i).node_size()).sum();
+    let to: usize = from + (prefix..old_count - suffix).map(|i| old.child(i).node_size()).sum::<usize>();
+    let middle = &new[prefix..new_count - suffix];
+    if from == to && middle.is_empty() {
+        return Ok(None);
+    }
+    let mut tr = state.tr();
+    tr.replace_with(from, to, Fragment::from(middle.to_vec())).map_err(|e| format!("{e:?}"))?;
+    tr.set_meta("marknext:reload", serde_json::Value::Bool(true));
+    if flash {
+        let mut at = from;
+        let ranges: Vec<serde_json::Value> = middle
+            .iter()
+            .map(|n| {
+                let range = serde_json::json!([at, at + n.node_size()]);
+                at += n.node_size();
+                range
+            })
+            .collect();
+        tr.set_meta(flash::SHOW, serde_json::Value::Array(ranges));
+    }
+    state.apply(tr).map(Some).map_err(|e| format!("{e:?}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Case {
+        dir: PathBuf,
+        path: PathBuf,
+        doc: Document,
+    }
+
+    impl Drop for Case {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn case(name: &str, text: &str) -> Case {
+        let dir = std::env::temp_dir().join(format!("marknext-doc-{name}-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("note.md");
+        fs::write(&path, text).unwrap();
+        let doc = Document::open(path.clone()).unwrap();
+        Case { dir, path, doc }
+    }
+
+    /// Another program writes the file; the next looks take it in.
+    fn written_elsewhere(case: &Case, text: &str) -> DiskChange {
+        disk::write_atomic(&case.path, text.as_bytes()).unwrap();
+        let mut pending = None;
+        for _ in 0..3 {
+            let change = case.doc.check_disk(&mut pending);
+            if change != DiskChange::None {
+                return change;
+            }
+        }
+        DiskChange::None
+    }
+
+    #[test]
+    fn edits_to_other_blocks_merge() {
+        let case = case("merge", "# A\n\nb\n\nc\n");
+        case.doc.apply_source("# A\n\nB mine\n\nc\n").unwrap();
+        assert_eq!(written_elsewhere(&case, "# A\n\nb\n\nc theirs\n"), DiskChange::Merged);
+        assert_eq!(case.doc.markdown(), "# A\n\nB mine\n\nc theirs\n");
+        assert!(case.doc.is_dirty());
+        case.doc.save().unwrap();
+        assert_eq!(fs::read_to_string(&case.path).unwrap(), "# A\n\nB mine\n\nc theirs\n");
+    }
+
+    #[test]
+    fn edits_to_one_block_conflict_until_a_side_is_chosen() {
+        let case = case("conflict", "# A\n\nb\n");
+        case.doc.apply_source("# A\n\nmine\n").unwrap();
+        assert_eq!(written_elsewhere(&case, "# A\n\ntheirs\n"), DiskChange::Conflict);
+        // Nothing is written over the file while it waits.
+        assert!(case.doc.save().is_err());
+        assert_eq!(fs::read_to_string(&case.path).unwrap(), "# A\n\ntheirs\n");
+        let (mine, theirs) = case.doc.conflict().unwrap();
+        assert_eq!((mine.as_str(), theirs.as_str()), ("# A\n\nmine\n", "# A\n\ntheirs\n"));
+        case.doc.take_theirs().unwrap();
+        assert_eq!(case.doc.markdown(), "# A\n\ntheirs\n");
+        assert!(!case.doc.is_dirty());
+        assert!(case.doc.conflict().is_none());
+    }
+
+    #[test]
+    fn keeping_mine_writes_over_the_file() {
+        let case = case("keep", "# A\n\nb\n");
+        case.doc.apply_source("# A\n\nmine\n").unwrap();
+        assert_eq!(written_elsewhere(&case, "# A\n\ntheirs\n"), DiskChange::Conflict);
+        case.doc.keep_mine().unwrap();
+        assert_eq!(fs::read_to_string(&case.path).unwrap(), "# A\n\nmine\n");
+        assert!(!case.doc.is_dirty());
+    }
+
+    #[test]
+    fn a_clean_reload_highlights_the_changed_blocks_and_undoes() {
+        let case = case("flash", "# A\n\nb\n\nc\n");
+        assert_eq!(written_elsewhere(&case, "# A\n\nb changed\n\nc\n"), DiskChange::Reloaded);
+        let state = case.doc.session.state();
+        assert!(flash::shown(&state));
+        case.doc.clear_flash();
+        assert!(!flash::shown(&case.doc.session.state()));
+        assert_eq!(case.doc.markdown(), "# A\n\nb changed\n\nc\n");
+        // The reload is one step back.
+        case.doc.session.run(&markdown::command("undo", &serde_json::Value::Null).unwrap());
+        assert_eq!(case.doc.markdown(), "# A\n\nb\n\nc\n");
     }
 }

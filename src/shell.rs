@@ -5,7 +5,7 @@
 use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
 
 use nsh_base::{
-    CommandItem, EditorApi, command, dialog, editor, h_resizable, resizable_panel,
+    CommandItem, EditorApi, command, diff_view, dialog, editor, h_resizable, resizable_panel,
     rich_editor::view::{RichEditorChange, rich_editor}, theme, title_bar,
 };
 use nsh_core::{
@@ -29,6 +29,8 @@ use crate::{
 const AUTOSAVE_DELAY: Duration = Duration::from_secs(1);
 /// How often the file is looked at for changes by other programs.
 const WATCH_PERIOD: Duration = Duration::from_millis(400);
+/// How long blocks another program changed stay highlighted.
+const FLASH_TIME: Duration = Duration::from_millis(1500);
 
 /// The folder `path`'s programs start in.
 fn folder_of(path: Option<PathBuf>) -> Option<PathBuf> {
@@ -66,6 +68,10 @@ struct Ctx {
     panel_shown: Signal<bool>,
     panel: Panel,
     document_focused: Signal<bool>,
+    /// The file and the document changed the same blocks.
+    conflict: Signal<bool>,
+    /// The two versions shown side by side: the file's, then the document's.
+    compare: Signal<Option<(String, String)>>,
     source_ref: ComponentRef<nsh_base::Editor>,
     recent: Rc<RefCell<Recent>>,
     draft: Draft,
@@ -80,6 +86,7 @@ impl Ctx {
     fn refresh(&self) {
         self.title.set(self.document.title());
         self.dirty.set(self.document.is_dirty());
+        self.conflict.set(self.document.has_conflict());
     }
 
     fn focus_document(&self) {
@@ -326,7 +333,7 @@ impl Ctx {
             if ctx.document.path().is_none() {
                 // Untitled text goes to the draft until it gets a file.
                 ctx.draft.save(&ctx.document.markdown());
-            } else if ctx.document.is_dirty() {
+            } else if ctx.document.is_dirty() && !ctx.conflict.get_untracked() {
                 if let Err(e) = ctx.document.save() {
                     ctx.say(e);
                 }
@@ -340,12 +347,46 @@ impl Ctx {
         match self.document.check_disk(pending) {
             DiskChange::None => {}
             DiskChange::Reloaded => {
-                self.say("Reloaded: the file changed on disk");
-                self.refresh();
+                self.say("Reloaded: the file changed on disk (Ctrl+Z takes it back)");
+                self.changed_on_disk();
             }
-            DiskChange::Conflict => self.say("The file changed on disk; your unsaved edits are kept"),
+            DiskChange::Merged => {
+                self.say("The file changed on disk: its changes are merged with your edits");
+                self.changed_on_disk();
+                // Ours are still unsaved: written as usual.
+                self.edited();
+            }
+            DiskChange::Conflict => {
+                self.refresh();
+                self.say("The file changed on disk where you edited too: keep yours or take the file's");
+            }
             DiskChange::Removed => self.say("The file was removed from disk"),
         }
+    }
+
+    fn changed_on_disk(&self) {
+        self.refresh();
+        let document = self.document.clone();
+        set_timeout(FLASH_TIME, move || document.clear_flash());
+    }
+
+    fn resolve(&self, keep_mine: bool) {
+        if !self.conflict.get_untracked() {
+            self.say("Nothing to resolve: the file and the document agree");
+            return;
+        }
+        self.sync_source();
+        let result = if keep_mine { self.document.keep_mine().map(|_| ()) } else { self.document.take_theirs() };
+        match result {
+            Ok(()) => {
+                self.conflict.set(false);
+                self.compare.set(None);
+                self.say(if keep_mine { "Kept your version: it is on disk now" } else { "Took the version on disk (Ctrl+Z takes it back)" });
+            }
+            Err(e) => self.say(e),
+        }
+        self.refresh();
+        self.focus_document();
     }
 
     fn run(&self, id: &str) {
@@ -412,6 +453,15 @@ impl Ctx {
             }
             "agent::NextTab" => self.panel.cycle(1),
             "agent::PreviousTab" => self.panel.cycle(-1),
+            "doc::KeepMine" => self.resolve(true),
+            "doc::TakeTheirs" => self.resolve(false),
+            "doc::Compare" => {
+                self.sync_source();
+                match self.document.conflict() {
+                    Some((mine, theirs)) => self.compare.set(Some((theirs, mine))),
+                    None => self.say("Nothing to compare: the file and the document agree"),
+                }
+            }
             "agent::SendReference" => self.send(true),
             "agent::SendSelection" => self.send(false),
             _ => match id.strip_prefix("edit::Heading").and_then(|n| n.parse::<u64>().ok()) {
@@ -477,6 +527,8 @@ pub fn shell() -> impl IntoElement {
         panel_shown: signal(false),
         panel,
         document_focused: signal(false),
+        conflict: signal(false),
+        compare: signal(None),
         source_ref: component_ref::<nsh_base::Editor>(),
         recent: Rc::new(RefCell::new(recent)),
         draft,
@@ -633,6 +685,78 @@ pub fn shell() -> impl IntoElement {
             )
         }
     };
+    let banner = {
+        let ctx = ctx.clone();
+        move || {
+            let button = |label: &'static str, id: &'static str| {
+                let ctx = ctx.clone();
+                view()
+                    .px_3()
+                    .h(px(26.0))
+                    .justify_center()
+                    .rounded(move || theme().radius)
+                    .border_1()
+                    .border_color(move || theme().border)
+                    .bg(move || theme().background)
+                    .test_id(id)
+                    .on_press(move |_: &PressEvent| ctx.run(id))
+                    .child(text(label).text_xs())
+            };
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px_4()
+                .py_2()
+                .bg(move || theme().accent)
+                .child(
+                    text("The file changed on disk where you edited too. Your version stays unsaved until you choose.")
+                        .text_sm()
+                        .flex_1(),
+                )
+                .child(button("Compare", "doc::Compare"))
+                .child(button("Take the file's", "doc::TakeTheirs"))
+                .child(button("Keep mine", "doc::KeepMine"))
+        }
+    };
+    let compare_open = {
+        let compare = ctx.compare;
+        move || compare.get().is_some()
+    };
+    let compare = {
+        let ctx = ctx.clone();
+        move || {
+            let (theirs, mine) = ctx.compare.get_untracked().unwrap_or_default();
+            let close = ctx.compare;
+            dialog().on_cancel(move || close.set(None)).child(
+                view().flex_1().p(px(40.0)).child(
+                    view()
+                        .flex_1()
+                        .rounded(move || theme().radius)
+                        .border_1()
+                        .border_color(move || theme().border)
+                        .bg(move || theme().popover)
+                        .child(
+                            view()
+                                .flex_row()
+                                .px_3()
+                                .py_2()
+                                .child(text("On disk").text_xs().flex_1().text_color(move || theme().muted_foreground))
+                                .child(text("Yours (Escape closes)").text_xs().flex_1().text_color(move || theme().muted_foreground)),
+                        )
+                        .child(
+                            diff_view()
+                                .old_value(Some(SharedString::from(theirs)))
+                                .new_value(Some(SharedString::from(mine)))
+                                .language(Some(SharedString::from("markdown")))
+                                .soft_wrap(true)
+                                .test_id("compare")
+                                .flex_1(),
+                        ),
+                ),
+            )
+        }
+    };
     let palette_open = {
         let palette = ctx.palette;
         move || palette.get().is_some()
@@ -666,6 +790,7 @@ pub fn shell() -> impl IntoElement {
                     .child(text(title).test_id("title").text_sm().text_color(move || theme().muted_foreground)),
             ),
         )
+        .child(when(ctx.conflict, banner))
         .child(
             h_resizable()
                 .flex_1()
@@ -684,4 +809,5 @@ pub fn shell() -> impl IntoElement {
         )
         .child(when(document_focused, document_keys))
         .child(when(palette_open, palette))
+        .child(when(compare_open, compare))
 }

@@ -259,3 +259,49 @@ fn f6_moves_between_document_and_agent_and_context_is_pasted() {
     app.press_key("ctrl+alt+s").unwrap();
     assert!(until(&mut app, Duration::from_secs(10), |a| shows(a, "From note.md, lines 12-12")), "{:?}", app.screen().texts());
 }
+
+/// The file as another program left it: `TEXT` with `from` made `to`.
+fn written_elsewhere(from: &str, to: &str) {
+    let text = TEXT.replace(from, to);
+    // A new file in its place, as editors and agents write.
+    let temp = file().with_extension("tmp");
+    std::fs::write(&temp, text).unwrap();
+    std::fs::rename(&temp, file()).unwrap();
+}
+
+#[test]
+fn a_save_merges_what_another_program_wrote_to_other_blocks() {
+    let mut app = start();
+    app.type_text("id:document", "").unwrap();
+    app.press_key("ctrl+end").unwrap();
+    app.type_text("id:document", " Mine.").unwrap();
+    written_elsewhere("# Title", "# Their title");
+    app.press_key("ctrl+s").unwrap();
+    app.settle();
+    let text = on_disk();
+    assert!(text.contains("# Their title\n"), "{text:?}");
+    assert!(text.contains("[ref link][r]. Mine.\n"), "{text:?}");
+    assert!(shows(&app, "Their title"), "{:?}", app.screen().texts());
+}
+
+#[test]
+fn a_conflict_waits_for_a_choice_and_takes_the_file() {
+    let mut app = start();
+    app.type_text("id:document", "").unwrap();
+    app.press_key("ctrl+end").unwrap();
+    app.type_text("id:document", " Mine.").unwrap();
+    written_elsewhere("Last paragraph", "Their last paragraph");
+    app.press_key("ctrl+s").unwrap();
+    app.wait_for("Keep mine").unwrap();
+    // Their text stays on disk while the choice waits, autosave or not.
+    until(&mut app, Duration::from_millis(1500), |_| false);
+    assert!(on_disk().contains("Their last paragraph"), "{:?}", on_disk());
+    app.press("id:doc::Compare").unwrap();
+    app.wait_for("On disk").unwrap();
+    app.press_key("escape").unwrap();
+    app.settle();
+    app.press("id:doc::TakeTheirs").unwrap();
+    app.wait_for_gone("Keep mine", Duration::from_secs(2)).unwrap();
+    assert!(shows(&app, "Their last paragraph"), "{:?}", app.screen().texts());
+    assert!(!shows(&app, "Mine."), "{:?}", app.screen().texts());
+}

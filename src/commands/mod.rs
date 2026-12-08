@@ -81,6 +81,9 @@ pub const COMMANDS: &[Spec] = &[
     global("agent::NextTab", "Next Agent Tab", "Agent", &["ctrl+pagedown"]),
     global("agent::PreviousTab", "Previous Agent Tab", "Agent", &["ctrl+pageup"]),
     document("agent::SendReference", "Send Reference to Agent", "Agent", &["mod+alt+r"]),
+    global("doc::KeepMine", "Conflict: Keep My Version", "File", &[]),
+    global("doc::TakeTheirs", "Conflict: Take the Version on Disk", "File", &[]),
+    global("doc::Compare", "Conflict: Compare the Versions", "File", &[]),
     document("agent::SendSelection", "Send Selection to Agent", "Agent", &["mod+alt+s"]),
 ];
 

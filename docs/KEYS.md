@@ -64,3 +64,11 @@ Settings Folder" opens it). It holds a list of bindings read over the defaults w
 A binding gives a key to a command and takes that key from any command that had it. A command with a leading `-`
 removes that key from it. Command names are the ids in `src/commands/mod.rs`, such as `file::Save`, `edit::Heading2`
 and `view::ToggleAgentPanel`. A broken file or an unknown command is reported in the status line, and the defaults stay.
+
+## When another program changes the file
+
+The file is checked a few times a second. If the document has no unsaved edits, the changed blocks are swapped in
+place and highlighted for a moment; Ctrl+Z takes the change back. If you have unsaved edits to other blocks, both sets
+of changes are kept and saved together. If you and the other program changed the same block, a bar above the document
+offers three choices, also in the palette under "Conflict": compare the two versions, take the version on disk, or keep
+yours and write it over the file. Nothing is saved over the file until you choose.
