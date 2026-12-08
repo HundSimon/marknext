@@ -36,6 +36,7 @@ pub fn terminal_session(
     let read_ref = terminal_ref.clone();
     terminal()
         .component_ref(&terminal_ref)
+        .test_id("agent-terminal")
         .flex_1()
         .on_resize(move |event: &nsh_base::TerminalEvent| {
             let nsh_base::TerminalEvent::Resize(cols, rows) = *event else { return };

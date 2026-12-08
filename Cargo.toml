@@ -37,3 +37,7 @@ nsh-platform-windows = { version = "=0.8.1", default-features = false, features 
 [profile.release]
 lto = "thin"
 strip = true
+
+[dev-dependencies]
+nsh-engine = "=0.8.1"
+nsh-testing = "=0.8.1"

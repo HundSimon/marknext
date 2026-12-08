@@ -133,23 +133,25 @@ pub fn shell() -> impl IntoElement {
         over_focused: OverFocused::Always,
         ..KeyOptions::default()
     };
-    let app_only = KeyOptions {
-        scope: KeyScope::App,
-        ..KeyOptions::default()
-    };
     on_key_with("mod+shift+p", global, move |_| palette_open.set(!palette_open.get_untracked()));
     {
         let run = run.clone();
         on_key_with("ctrl+`", global, move |_| run("view::ToggleAgentPanel"));
     }
-    {
+    // A focused RichEditor claims every keystroke, so the document's keys
+    // must come over it. They are bound only while it has the focus, which
+    // leaves them to the program when a terminal has it.
+    let editor_focused = signal(false);
+    let document_keys = {
         let run = run.clone();
-        on_key_with("mod+s", app_only, move |_| run("file::Save"));
-    }
-    {
-        let run = run.clone();
-        on_key_with("mod+p", app_only, move |_| run("file::QuickOpen"));
-    }
+        move || {
+            for (keys, id) in [("mod+s", "file::Save"), ("mod+p", "file::QuickOpen")] {
+                let run = run.clone();
+                on_key_with(keys, global, move |_| run(id));
+            }
+            view()
+        }
+    };
 
     let items: Vec<CommandItem> = COMMANDS
         .iter()
@@ -165,6 +167,8 @@ pub fn shell() -> impl IntoElement {
     let editor = rich_editor()
         .editor(document.session.clone())
         .test_id("document")
+        .on_focus(move || editor_focused.set(true))
+        .on_blur(move || editor_focused.set(false))
         .flex_1()
         .min_w(px(0.0));
 
@@ -256,5 +260,6 @@ pub fn shell() -> impl IntoElement {
                 .py_1()
                 .text_color(move || theme().muted_foreground),
         )
+        .child(when(editor_focused, document_keys))
         .child(when(palette_open, palette))
 }
