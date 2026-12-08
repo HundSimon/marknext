@@ -11,7 +11,7 @@
 
 use std::time::{Duration, Instant};
 
-use nsh_app_marknext::{App, editor::Document, startup};
+use nsh_app_marknext::{App, doc::Document, startup};
 use nsh_core::{Size, platform::{Environment, Os}, prelude::px};
 use nsh_engine::{EngineConfig, Root};
 use nsh_testing::Headless;
@@ -43,7 +43,7 @@ fn a_six_thousand_line_document() {
     let doc = Document::from_markdown(None, &text).unwrap();
     println!("parse into an editor session: {:?}", started.elapsed());
     let started = Instant::now();
-    let out = doc.markdown().unwrap();
+    let out = doc.markdown();
     println!("serialize: {:?} ({} bytes, identical: {})", started.elapsed(), out.len(), out == text);
 
     let dir = std::env::temp_dir().join(format!("marknext-perf-{}", std::process::id()));

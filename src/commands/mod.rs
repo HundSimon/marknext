@@ -1,0 +1,195 @@
+//! Every command the app has, its default keys, and the user's keymap.
+//!
+//! The palette lists the commands; the keymap binds keys to them. A
+//! command's region says when its keys work: `Global` keys come over
+//! anything that has the focus (Ctrl+Shift+P works in a terminal);
+//! `Document` keys only while the document has the focus, so a focused
+//! terminal keeps Ctrl+P, Ctrl+S and the rest.
+//!
+//! `keymap.json` in the config folder changes the defaults. It holds a
+//! list of `{ "key": "ctrl+alt+s", "command": "file::SaveAs" }`; a command
+//! starting with `-` removes that key's binding to it:
+//! `{ "key": "mod+p", "command": "-file::QuickOpen" }`.
+
+use std::path::Path;
+
+use serde_json::Value;
+
+/// When a command's keys work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Region {
+    /// Over whatever has the focus.
+    Global,
+    /// While the document (rich text or source) has the focus.
+    Document,
+}
+
+/// A command: what the palette shows and what keys run it.
+#[derive(Debug, Clone, Copy)]
+pub struct Spec {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub group: &'static str,
+    pub keys: &'static [&'static str],
+    pub region: Region,
+}
+
+const fn global(id: &'static str, label: &'static str, group: &'static str, keys: &'static [&'static str]) -> Spec {
+    Spec { id, label, group, keys, region: Region::Global }
+}
+
+const fn document(id: &'static str, label: &'static str, group: &'static str, keys: &'static [&'static str]) -> Spec {
+    Spec { id, label, group, keys, region: Region::Document }
+}
+
+/// The commands, in palette order. Editing keys follow Typora, app keys
+/// VS Code.
+pub const COMMANDS: &[Spec] = &[
+    global("palette::Toggle", "Show All Commands", "View", &["mod+shift+p"]),
+    document("file::New", "New File", "File", &["mod+n"]),
+    document("file::Open", "Open File…", "File", &["mod+o"]),
+    document("file::Save", "Save", "File", &["mod+s"]),
+    document("file::SaveAs", "Save As…", "File", &["mod+shift+s"]),
+    document("file::QuickOpen", "Open Recent…", "File", &["mod+p"]),
+    document("file::RevealSettings", "Open Settings Folder", "File", &[]),
+    document("edit::Paragraph", "Paragraph", "Format", &["mod+0"]),
+    document("edit::Heading1", "Heading 1", "Format", &["mod+1"]),
+    document("edit::Heading2", "Heading 2", "Format", &["mod+2"]),
+    document("edit::Heading3", "Heading 3", "Format", &["mod+3"]),
+    document("edit::Heading4", "Heading 4", "Format", &["mod+4"]),
+    document("edit::Heading5", "Heading 5", "Format", &["mod+5"]),
+    document("edit::Heading6", "Heading 6", "Format", &["mod+6"]),
+    document("edit::Bold", "Bold", "Format", &["mod+b"]),
+    document("edit::Italic", "Italic", "Format", &["mod+i"]),
+    document("edit::Strike", "Strikethrough", "Format", &["alt+shift+5"]),
+    document("edit::InlineCode", "Inline Code", "Format", &["mod+shift+`"]),
+    document("edit::CodeBlock", "Code Block", "Format", &["mod+shift+k"]),
+    document("edit::Quote", "Quote", "Format", &["mod+shift+q"]),
+    document("edit::BulletList", "Bullet List", "Format", &["mod+shift+]"]),
+    document("edit::OrderedList", "Ordered List", "Format", &["mod+shift+["]),
+    document("edit::TaskList", "Task List", "Format", &["mod+shift+x"]),
+    document("edit::Table", "Insert Table", "Format", &["mod+t"]),
+    document("edit::HorizontalRule", "Horizontal Rule", "Format", &[]),
+    document("view::ToggleSourceMode", "Toggle Source Mode", "View", &["mod+/"]),
+    global("view::ToggleAgentPanel", "Toggle Agent Panel", "View", &["ctrl+`"]),
+    global("view::FocusDocument", "Focus Document", "View", &[]),
+    global("view::FocusAgentPanel", "Focus Agent Panel", "View", &[]),
+    global("agent::StartShell", "Start Shell", "Agent", &[]),
+    global("agent::StartClaude", "Start Claude Code", "Agent", &[]),
+    global("agent::StartCodex", "Start Codex", "Agent", &[]),
+    global("agent::StartOpencode", "Start opencode", "Agent", &[]),
+];
+
+pub fn spec(id: &str) -> Option<&'static Spec> {
+    COMMANDS.iter().find(|c| c.id == id)
+}
+
+/// A key bound to a command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Binding {
+    pub key: String,
+    pub command: &'static str,
+    pub region: Region,
+}
+
+/// The default bindings with the user's `keymap.json` text over them.
+/// Problems in the file are returned with the bindings and skipped.
+pub fn keymap(user: Option<&str>) -> (Vec<Binding>, Vec<String>) {
+    let mut bindings: Vec<Binding> = COMMANDS
+        .iter()
+        .flat_map(|c| c.keys.iter().map(|k| Binding { key: (*k).to_owned(), command: c.id, region: c.region }))
+        .collect();
+    let mut problems = Vec::new();
+    let Some(user) = user else { return (bindings, problems) };
+    let entries = match serde_json::from_str::<Value>(user) {
+        Ok(Value::Array(entries)) => entries,
+        Ok(_) => return (bindings, vec!["keymap.json: expected a list of bindings".into()]),
+        Err(e) => return (bindings, vec![format!("keymap.json: {e}")]),
+    };
+    for (i, entry) in entries.iter().enumerate() {
+        let key = entry.get("key").and_then(Value::as_str).map(normalize_key);
+        let command = entry.get("command").and_then(Value::as_str);
+        let (Some(key), Some(command)) = (key, command) else {
+            problems.push(format!("keymap.json: entry {i} needs \"key\" and \"command\""));
+            continue;
+        };
+        let (remove, id) = match command.strip_prefix('-') {
+            Some(id) => (true, id),
+            None => (false, command),
+        };
+        let Some(spec) = spec(id) else {
+            problems.push(format!("keymap.json: unknown command {id}"));
+            continue;
+        };
+        if remove {
+            bindings.retain(|b| !(b.key == key && b.command == spec.id));
+        } else {
+            // A key runs one command: the user's binding replaces others.
+            bindings.retain(|b| b.key != key);
+            bindings.push(Binding { key, command: spec.id, region: spec.region });
+        }
+    }
+    (bindings, problems)
+}
+
+/// Reads `path` (a missing file is no keymap) and merges it.
+pub fn load_keymap(path: &Path) -> (Vec<Binding>, Vec<String>) {
+    match std::fs::read_to_string(path) {
+        Ok(text) => keymap(Some(&text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => keymap(None),
+        Err(e) => {
+            let (bindings, _) = keymap(None);
+            (bindings, vec![format!("{}: {e}", path.display())])
+        }
+    }
+}
+
+/// The first key bound to `command`, for the palette.
+pub fn shortcut<'a>(bindings: &'a [Binding], command: &str) -> Option<&'a str> {
+    bindings.iter().find(|b| b.command == command).map(|b| b.key.as_str())
+}
+
+fn normalize_key(key: &str) -> String {
+    key.trim().to_lowercase().replace(' ', "")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_bind_every_listed_key() {
+        let (bindings, problems) = keymap(None);
+        assert!(problems.is_empty());
+        assert_eq!(shortcut(&bindings, "palette::Toggle"), Some("mod+shift+p"));
+        assert_eq!(shortcut(&bindings, "file::Save"), Some("mod+s"));
+        let keys: Vec<&str> = bindings.iter().map(|b| b.key.as_str()).collect();
+        let mut unique = keys.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(keys.len(), unique.len(), "a default key is bound twice");
+    }
+
+    #[test]
+    fn the_user_keymap_rebinds_and_unbinds() {
+        let user = r#"[
+            { "key": "Ctrl+Alt+S", "command": "file::SaveAs" },
+            { "key": "mod+p", "command": "-file::QuickOpen" },
+            { "key": "mod+b", "command": "file::Save" },
+            { "key": "f1", "command": "nope::Nothing" }
+        ]"#;
+        let (bindings, problems) = keymap(Some(user));
+        assert_eq!(problems, vec!["keymap.json: unknown command nope::Nothing".to_owned()]);
+        assert!(bindings.iter().any(|b| b.key == "ctrl+alt+s" && b.command == "file::SaveAs"));
+        assert_eq!(shortcut(&bindings, "file::QuickOpen"), None);
+        assert_eq!(bindings.iter().filter(|b| b.key == "mod+b").count(), 1);
+        assert_eq!(bindings.iter().find(|b| b.key == "mod+b").unwrap().command, "file::Save");
+    }
+
+    #[test]
+    fn a_broken_file_keeps_the_defaults() {
+        let (bindings, problems) = keymap(Some("{ not json"));
+        assert_eq!(problems.len(), 1);
+        assert_eq!(shortcut(&bindings, "file::Save"), Some("mod+s"));
+    }
+}
