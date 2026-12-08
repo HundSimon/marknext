@@ -375,3 +375,42 @@ fn a_failing_ai_command_says_why_and_changes_nothing() {
     app.settle();
     assert_eq!(on_disk(), TEXT);
 }
+
+/// Runs the real `claude -p` once. Needs claude signed in, so it only runs
+/// when asked: `cargo test --test app real_claude -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn real_claude_rewrites_a_paragraph() {
+    let dir = file().parent().unwrap().to_owned();
+    let settings = dir.join("config/marknext/settings.json");
+    let fake = std::fs::read_to_string(&settings).unwrap();
+    std::fs::write(&settings, r#"{ "ai": { "use": "Claude Code" } }"#).unwrap();
+    let mut app = start();
+    std::fs::write(&settings, fake).unwrap();
+    app.type_text("id:document", "").unwrap();
+    app.press_key("ctrl+end").unwrap();
+    app.press_key("ctrl+j").unwrap();
+    app.wait_for("Tell the AI what to do with this text").unwrap();
+    app.type_text("id:palette", "Translate this into French").unwrap();
+    app.settle();
+    app.press_key("enter").unwrap();
+    let started = Instant::now();
+    let mut seen = String::new();
+    let done = until(&mut app, Duration::from_secs(180), |a| {
+        let texts = a.screen().texts().join(" | ");
+        if let Some(status) = a.screen().texts().iter().find(|t| t.contains("Writing") || t.contains("Done") || t.contains("Failed")) {
+            if status.to_string() != seen {
+                eprintln!("{:>6.1}s {status}", started.elapsed().as_secs_f32());
+                seen = status.to_string();
+            }
+        }
+        texts.contains("Done") || texts.contains("Failed")
+    });
+    eprintln!("screen: {:?}", app.screen().texts());
+    assert!(done);
+    app.press_key("enter").unwrap();
+    app.settle();
+    app.press_key("ctrl+s").unwrap();
+    app.settle();
+    eprintln!("on disk:\n{}", on_disk());
+}

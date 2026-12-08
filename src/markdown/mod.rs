@@ -140,6 +140,32 @@ pub fn parse(schema: &Schema, input: &str) -> Result<(Node, Source), String> {
     Ok((doc, source))
 }
 
+/// Reads `input` as blocks to put into `doc`. Reference links and footnotes
+/// in it resolve against `doc`'s definitions, as they will once it is saved
+/// there: the parser only makes a link of a reference whose definition is in
+/// the same text, so the definitions are read along and dropped after.
+pub fn parse_blocks(doc: &Node, input: &str) -> Result<Vec<Node>, String> {
+    let schema = doc.ty().schema();
+    let (definitions, _) = definitions(doc);
+    let alone = || parse(schema, input).map(|(parsed, _)| parsed.content().iter().cloned().collect::<Vec<_>>());
+    let mut nodes = if definitions.is_empty() {
+        alone()?
+    } else {
+        let added = parse(schema, &definitions)?.0.child_count();
+        let mut both: Vec<Node> = parse(schema, &format!("{}\n\n{definitions}", input.trim_end()))?.0.content().iter().cloned().collect();
+        let kept = both.len().saturating_sub(added);
+        // Input that leaves a block open (an unclosed fence) swallows them.
+        if both[kept..].iter().all(|n| n.ty().name() == RAW_BLOCK) {
+            both.truncate(kept);
+            both
+        } else {
+            alone()?
+        }
+    };
+    nodes.retain(|n| !is_empty_paragraph(n));
+    Ok(nodes)
+}
+
 /// Whether the nodes of `chunk` stand at `blocks[at..]`.
 fn matches(chunk: &Chunk, blocks: &[Node], at: usize) -> bool {
     !chunk.nodes.is_empty()

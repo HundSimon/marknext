@@ -242,8 +242,7 @@ impl Document {
         let at = (0..=count.saturating_sub(len))
             .find(|&i| i + len <= count && blocks.nodes.iter().enumerate().all(|(k, n)| doc.child(i + k).ptr_eq(n)))
             .ok_or("The text changed while the AI was writing; nothing was put in")?;
-        let (parsed, _) = markdown::parse(doc.ty().schema(), reply)?;
-        let new: Vec<Node> = parsed.content().iter().filter(|n| !is_empty_paragraph(n)).cloned().collect();
+        let new = markdown::parse_blocks(&doc, reply)?;
         if new.is_empty() {
             return Err("The reply was empty; nothing was put in".to_owned());
         }
@@ -625,6 +624,15 @@ mod block_tests {
         let blocks = document.selected_blocks().unwrap();
         document.put_blocks(&blocks, "new *text*\n\nand more", false).unwrap();
         assert_eq!(document.markdown(), "# A\n\nnew *text*\n\nand more\n\nend\n");
+    }
+
+    #[test]
+    fn reference_links_in_a_reply_use_the_documents_definitions() {
+        let document = doc("old [link][r]\n\n[r]: https://example.com\n");
+        cursor_in(&document, 0);
+        let blocks = document.selected_blocks().unwrap();
+        document.put_blocks(&blocks, "nouveau [lien][r]", false).unwrap();
+        assert_eq!(document.markdown(), "nouveau [lien][r]\n\n[r]: https://example.com\n");
     }
 
     #[test]
