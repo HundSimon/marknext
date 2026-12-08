@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Marknext
+GenericName=Markdown Editor
+Comment=Write Markdown as it will look, with command-line agents beside the document
+Exec=marknext %f
+Icon=dev.marknext.Marknext
+Terminal=false
+Categories=Utility;TextEditor;
+MimeType=text/markdown;text/x-markdown;
+Keywords=markdown;notes;writing;editor;
+StartupNotify=true
+StartupWMClass=dev.marknext.Marknext

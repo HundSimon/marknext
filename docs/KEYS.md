@@ -46,6 +46,10 @@ running there, so Ctrl+P, Ctrl+S or Ctrl+O reach the shell or the agent untouche
 | mod+shift+[ | Ordered list |
 | mod+shift+x | Task list |
 | mod+t | Insert a table |
+| mod+enter | In a table: add a row below (elsewhere: a line break) |
+| mod+shift+backspace | In a table: delete the row |
+| mod+shift+i | Insert an image from a file |
+| f8 | Focus mode: dim every block but the one being written |
 | mod+alt+r | Send a reference to the current block or selection to the agent |
 | mod+alt+s | Send the current block or selection itself to the agent |
 | mod+j | Ask AI: type an instruction, or pick an AI action |
@@ -55,6 +59,24 @@ prompt without Enter, so you can finish the question. The document is saved firs
 profiles and their reference formats can be changed in `settings.json`; see `src/agent/profiles.rs`.
 
 The editor's own keys (arrows, Home and End, undo and redo, Enter and Backspace in lists) work as usual.
+
+The other table commands (add a column, delete a column or the table, toggle the header row) are in the palette under
+"Table:". The status line's right end shows the Markdown around the caret, such as `> Quote · ## Heading 2 · **Bold**`,
+so the syntax stays visible while the text shows formatted.
+
+## Images, math and export
+
+Images show from their links, and a link relative to the document is read from the document's folder. An image pasted,
+dropped on the document or picked with Insert Image is copied into an `assets` folder beside the document and linked by
+a relative path, so the two move together; an image already in the document's folder is linked where it is. The
+document needs a file first, so its images have a folder to go in. A Markdown file dropped on the window opens.
+
+A math block (`$$ … $$`) shows the formula typeset. With the caret in it, or after a press on the formula, it shows its
+source to edit, with the formula under it. Inline math and footnote references keep their source, in a look of their
+own.
+
+Export as HTML (in the palette) writes the document as one web page with its own light and dark style. Math stays TeX in
+the page, and images keep their links, so a page saved beside the document shows them.
 
 ## Find and replace
 
