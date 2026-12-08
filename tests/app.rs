@@ -189,3 +189,17 @@ fn the_agent_panel_runs_a_shell_through_the_pty() {
     app.type_text("id:agent-terminal", "echo marknext-$((1+1))\r").unwrap();
     app.wait_for_within("marknext-2", Duration::from_secs(10)).unwrap();
 }
+
+#[test]
+fn formatting_keys_change_the_block_and_save_in_markdown() {
+    let mut app = start();
+    app.type_text("id:document", "").unwrap();
+    app.press_key("ctrl+end").unwrap();
+    app.press_key("ctrl+2").unwrap();
+    app.press_key("ctrl+s").unwrap();
+    app.settle();
+    let text = on_disk();
+    assert!(text.ends_with("\n## Last paragraph with snake_case and a [ref link][r].\n"), "{text:?}");
+    // Everything above the changed block is as it was.
+    assert!(text.starts_with(&TEXT[..TEXT.find("Last paragraph").unwrap()]), "{text:?}");
+}

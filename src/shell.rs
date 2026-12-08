@@ -6,7 +6,7 @@ use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
 
 use nsh_base::{
     CommandItem, EditorApi, Terminal, TerminalApi, command, dialog, editor, h_resizable, resizable_panel,
-    rich_editor::view::{RichEditorChange, rich_editor}, theme,
+    rich_editor::view::{RichEditorChange, rich_editor}, theme, title_bar,
 };
 use nsh_core::{
     element::{KeyOptions, KeyScope, Spawned},
@@ -22,6 +22,7 @@ use crate::{
     markdown,
     settings::{self, Recent},
     term::{pty::PtyCommand, session::terminal_session},
+    ui,
 };
 
 /// How long after the last edit the document is written.
@@ -355,6 +356,7 @@ fn bind(ctx: &Ctx, bindings: &[Binding], region: Region) {
 
 /// The main window's content.
 pub fn shell() -> impl IntoElement {
+    ui::install_theme();
     let args = crate::startup::args();
     let document = match args.file.clone().map(Document::open) {
         Some(Ok(doc)) => doc,
@@ -422,6 +424,8 @@ pub fn shell() -> impl IntoElement {
             let on_change = ctx.clone();
             rich_editor()
                 .editor(ctx.document.session.clone())
+                .classes(ui::document_classes())
+                .placeholder("Start writing")
                 .test_id("document")
                 .on_focus(move || document_focused.set(true))
                 .on_blur(move || document_focused.set(false))
@@ -557,19 +561,21 @@ pub fn shell() -> impl IntoElement {
         .bg(move || theme().background)
         .text_color(move || theme().foreground)
         .child(
-            view()
-                .h(px(32.0))
-                .flex_row()
-                .items_center()
-                .justify_center()
-                .window_drag(true)
-                .child(text(title).test_id("title").text_sm().text_color(move || theme().muted_foreground)),
+            title_bar().child(
+                view()
+                    .flex_1()
+                    .h(px(36.0))
+                    .flex_row()
+                    .items_center()
+                    .justify_center()
+                    .child(text(title).test_id("title").text_sm().text_color(move || theme().muted_foreground)),
+            ),
         )
         .child(
             h_resizable()
                 .flex_1()
                 .child(resizable_panel().child(
-                    view().flex_1().items_center().child(view().flex_1().w_full().max_w(px(760.0)).px_6().child(document_view)),
+                    view().flex_1().items_center().child(view().flex_1().w_full().max_w(px(ui::COLUMN_WIDTH)).px_8().child(document_view)),
                 ))
                 .child(resizable_panel().size(px(460.0)).min_size(px(240.0)).visible(ctx.panel_shown).child(panel())),
         )

@@ -16,7 +16,7 @@ ships no JavaScript VM. Reading its source showed that `nsh-base` already has mo
 | WYSIWYG editing | `RichEditor` (`crates/nsh-base/src/rich_editor/`): a Rust port of ProseMirror with Tiptap's extension layer. Schema, transactions, history, input rules (`# ` turns into a heading), tables, node views, decorations; long documents are virtualized past 300 top-level blocks |
 | Terminal for CLI tools | `Terminal` (`crates/nsh-base/src/term/`): a VT emulator on `vte` plus a view. It runs no program; the app feeds it bytes (`TerminalApi::write_bytes`) and receives `Data` and `Resize` events |
 | Command palette | `Command` (`crates/nsh-base/src/command.rs`): items with group, keywords and shortcut, virtualized rows, arrows/Enter/Escape. `filterable(false)` lets the app rank results itself |
-| Shortcuts | `on_key_with` and `KeyOptions` (`crates/nsh-core/src/element/ambient.rs`); `OverFocused::Always` lets a key win over a focused editor or terminal. `ActionKeymap` (`crates/nsh-core/src/actions.rs`) parses Zed-style JSON keymaps with contexts, where `null` unbinds |
+| Shortcuts | `on_key_with` and `KeyOptions` (`crates/nsh-core/src/element/ambient.rs`); `OverFocused::Always` lets a key win over a focused editor or terminal. |
 | Source mode | the code `Editor` (`crates/nsh-base/src/editor/`), which has a Markdown language config |
 | The rest | `TextView` (streaming Markdown, TeX through RaTeX), `DiffView`, `ResizablePanelGroup`, `Tabs`, `Tree`, `Dialog`, `TitleBar`, `Toast`, file dialogs (`pick_paths`, `pick_save_path`), single instance, and `nsh_testing::Headless` for UI tests |
 
@@ -107,11 +107,12 @@ palette. The app stores no API keys and makes no network calls.
 - A registry of commands named in nsh's action style (`file::Save`, `editor::ToggleBold`, `agent::SendSelection`),
   each with label, group, keywords, context and handler. The palette is built from it, so every command is reachable
   without remembering its shortcut.
-- Default keymaps per platform are embedded JSON in `ActionKeymap` format, and the user's `keymap.json` loads over them
-  (rebind, or `null` to unbind). Global bindings are installed with `on_key_with(.., KeyScope::App)`; the palette,
-  agent panel toggle and focus cycling also set `OverFocused::Always`, so they work while the editor or the terminal
-  has the focus. Editor bindings are compiled into the `RichEditor` keymap plugin. All other keys reach a focused
-  terminal untouched (Ctrl+P, Ctrl+R and Esc stay the shell's), as in VS Code's integrated terminal.
+- Default keys live in the registry, and the user's `keymap.json` (a list of `{ "key", "command" }`, a leading `-`
+  unbinds) loads over them. nsh 0.8.1 has no keymap file format of its own, so this one is ours; `docs/KEYS.md`
+  describes it. Every binding is installed with `on_key_with(.., KeyScope::App)` and `OverFocused::Always`. Global
+  ones (palette, agent panel) are always installed; document ones only while the document has the focus, because a
+  focused `RichEditor` claims every keystroke (milestone 0 finding). All other keys reach a focused terminal untouched
+  (Ctrl+P, Ctrl+R and Esc stay the shell's), as in VS Code's integrated terminal.
 - One `Command` dialog with modes: Ctrl+Shift+P for commands (`>`), Ctrl+P for files, `@` for headings. Our fuzzy
   ranker (subsequence scoring, about 100 lines) feeds `items` with `filterable(false)`; recent commands rank first;
   rows show `shortcut_label`.

@@ -1,0 +1,71 @@
+//! The app's look: theme tokens (`theme.json`, shadcn's `cssVars` over
+//! nsh's defaults, light and dark following the system) and the
+//! document's typography as `RichEditor` part classes.
+
+use std::collections::BTreeMap;
+
+use nsh_base::{rich_editor::view::RichEditorClasses, tokens_of};
+use nsh_core::prelude::*;
+
+/// The theme file, as `nsh.json` names it.
+pub const THEME: &str = include_str!("../../theme.json");
+
+/// The width of the text column, in points.
+pub const COLUMN_WIDTH: f32 = 760.0;
+
+/// Sets the app's theme over nsh's default.
+pub fn install_theme() {
+    match tokens_of(Some(THEME)) {
+        Ok(tokens) => set_tokens(tokens),
+        Err(e) => log::error!("theme.json: {e}"),
+    }
+}
+
+fn map(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
+    entries.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()
+}
+
+/// The document's typography: a reading column with quiet headings, as
+/// Typora's default theme has it.
+pub fn document_classes() -> RichEditorClasses {
+    let mut classes = RichEditorClasses::default();
+    classes.content = Some("pt-10 pb-40".into());
+    classes.caret = Some("bg-primary".into());
+    classes.placeholder = Some("text-muted-foreground".into());
+    classes.list_marker = Some("text-muted-foreground".into());
+    classes.task_checkbox = Some("mt-3 size-4 rounded-sm border border-border checked:bg-primary checked:border-primary".into());
+    classes.task_checkmark = Some("text-primary-foreground".into());
+    classes.nodes = Some(map(&[
+        ("paragraph", "text-base leading-7 my-1.5"),
+        ("heading", "font-semibold leading-tight text-foreground"),
+        ("heading[level=1]", "text-3xl mt-6 mb-4 pb-2 border-b border-border"),
+        ("heading[level=2]", "text-2xl mt-6 mb-3 pb-1 border-b border-border"),
+        ("heading[level=3]", "text-xl mt-5 mb-2"),
+        ("heading[level=4]", "text-lg mt-4 mb-2"),
+        ("heading[level=5]", "text-base mt-4 mb-2"),
+        ("heading[level=6]", "text-base mt-4 mb-2 text-muted-foreground"),
+        ("blockquote", "my-3 pl-4 border-l-4 border-border text-(--quote)"),
+        ("codeBlock", "my-3 px-4 py-3 rounded-md bg-(--code) font-mono text-sm leading-6"),
+        ("rawBlock", "my-3 px-4 py-3 rounded-md bg-(--code) font-mono text-sm leading-6 text-muted-foreground"),
+        ("rawBlock[kind=frontMatter]", "mt-0 mb-6"),
+        ("bulletList", "my-2 pl-7"),
+        ("orderedList", "my-2 pl-7"),
+        ("taskList", "my-2 pl-1"),
+        ("listItem", "leading-7"),
+        ("taskItem", "leading-7 gap-2 items-start"),
+        ("horizontalRule", "my-6 h-px bg-border"),
+        ("table", "my-3 border border-border"),
+        ("tableHeader", "px-3 py-1.5 border border-border bg-muted font-semibold"),
+        ("tableCell", "px-3 py-1.5 border border-border"),
+        ("image", "my-2 rounded-md"),
+    ]));
+    classes.marks = Some(map(&[
+        ("bold", "font-semibold"),
+        ("italic", "italic"),
+        ("strike", "line-through text-muted-foreground"),
+        ("code", "font-mono text-sm px-1 rounded-sm bg-(--code)"),
+        ("rawInline", "font-mono text-sm text-muted-foreground"),
+        ("link", "text-primary underline underline-offset-2"),
+    ]));
+    classes
+}

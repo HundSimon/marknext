@@ -9,8 +9,13 @@ pub mod settings;
 mod shell;
 pub mod startup;
 pub mod term;
+mod ui;
 
-use nsh_core::{element::desktop::window as app_window, prelude::*};
+use nsh_core::{
+    desktop::{TitleBarOptions, TitleBarStyle, WindowAttributes},
+    element::desktop::window as app_window,
+    prelude::*,
+};
 
 /// The app's UI set.
 #[native_module("marknext/native")]
@@ -18,8 +23,13 @@ fn native(registry: &mut Registry) {
     registry.register::<App>();
 }
 
-/// The root: the main window's content.
+/// The root: the main window, which draws its own slim title bar.
 #[component]
 pub fn App() -> impl IntoElement {
-    app_window().id("main").content(shell::shell)
+    let mut title_bar = TitleBarOptions::default();
+    title_bar.style = TitleBarStyle::Hidden;
+    title_bar.height = Some(px(36.0));
+    let mut attributes = WindowAttributes::default();
+    attributes.title_bar = Some(title_bar);
+    app_window().id("main").attributes(attributes).content(shell::shell)
 }
