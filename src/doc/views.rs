@@ -1,0 +1,207 @@
+//! How some nodes show in the editor: images from paths relative to the
+//! document, and math blocks typeset.
+//!
+//! A math block is a raw block holding its source (`$$ … $$`). While the
+//! caret is elsewhere it shows the formula, typeset by nsh's text view;
+//! a press on it, or the caret coming in with the arrows, shows the source
+//! to edit with the formula under it, as Typora does. The [`editing`]
+//! plugin marks the math block the caret is in.
+
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use nsh_base::{
+    MarkdownOptions,
+    rich_editor::{
+        model::Node,
+        state::{Decoration, DecorationKind, DecorationSet, EditorState, Plugin, PluginKey, PluginSpec, TextSelection},
+        view::{NodeView, NodeViewCx, NodeViews},
+    },
+    text_view,
+};
+use nsh_core::prelude::*;
+use serde_json::{Value, json};
+
+use crate::markdown::{RAW_BLOCK, raw_kind};
+
+/// The class the math block the caret is in gets.
+const EDITING: &str = "marknext-editing ring-1 ring-border";
+
+/// The document's folder, as it is when asked.
+pub type Folder = Arc<dyn Fn() -> Option<PathBuf> + Send + Sync>;
+
+/// The node views of a document in `folder`.
+pub fn node_views(folder: Folder) -> NodeViews {
+    NodeViews::new().with("image", Arc::new(ImageView { folder })).with(RAW_BLOCK, Arc::new(RawView))
+}
+
+/// A `file://` URL of `path`, its bytes outside the unreserved set escaped.
+pub fn file_url(path: &Path) -> String {
+    let mut out = String::from("file://");
+    for byte in path.to_string_lossy().bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => out.push(byte as char),
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// Where an image's `src` points: URLs as they are, paths from the
+/// document's folder.
+pub fn resolve(src: &str, folder: Option<&Path>) -> String {
+    if src.contains("://") || src.starts_with("data:") {
+        return src.to_owned();
+    }
+    let path = Path::new(src);
+    match folder {
+        Some(_) if path.is_absolute() => file_url(path),
+        Some(folder) => file_url(&folder.join(path)),
+        None => src.to_owned(),
+    }
+}
+
+/// The widest an image shows, in points: the text column's width.
+const MAX_WIDTH: f32 = 696.0;
+
+struct ImageView {
+    folder: Folder,
+}
+
+impl NodeView for ImageView {
+    fn create(&self, _: &NodeViewCx, node: &Node) -> AnyElement {
+        let attrs = node.attrs();
+        let src = attrs.get("src").and_then(Value::as_str).unwrap_or_default();
+        let alt = attrs.get("alt").and_then(Value::as_str).unwrap_or_default().to_owned();
+        let url = resolve(src, (self.folder)().as_deref());
+        let natural = signal(None::<(f32, f32)>);
+        let failed = signal(false);
+        if !src.is_empty() {
+            let url = url.clone();
+            spawn(async move {
+                match image_size(url).await {
+                    Ok(size) => natural.set(Some((size.width.0 as f32, size.height.0 as f32))),
+                    Err(_) => failed.set(true),
+                }
+            });
+        }
+        let size = move || match natural.get() {
+            Some((w, h)) if w > 0.0 && h > 0.0 => {
+                let width = w.min(MAX_WIDTH);
+                (width, h * width / w)
+            }
+            _ => (0.0, 0.0),
+        };
+        let missing = format!("Image not found: {src}");
+        view()
+            .child(image(url).label(alt).w(move || px(size().0)).h(move || px(size().1)))
+            .child(when(failed, move || {
+                text(missing.clone()).text_xs().px_2().py_1().text_color(move || nsh_base::theme().muted_foreground)
+            }))
+            .into_element()
+    }
+}
+
+struct RawView;
+
+fn is_math(node: &Node) -> bool {
+    node.attrs().get("kind").and_then(Value::as_str) == Some(raw_kind::MATH)
+}
+
+impl NodeView for RawView {
+    fn create(&self, cx: &NodeViewCx, node: &Node) -> AnyElement {
+        let content = cx.take_content();
+        let source = view().flex_1();
+        let source = match content {
+            Some(content) => source.child(content),
+            None => source,
+        };
+        if !is_math(node) {
+            return source.into_element();
+        }
+        let (current, decorations) = (cx.node(), cx.decorations());
+        let editing = move || {
+            decorations.get().iter().any(|d| match &d.kind {
+                DecorationKind::Node { attrs } => attrs.get("class").and_then(Value::as_str) == Some(EDITING),
+                _ => false,
+            })
+        };
+        let mut options = MarkdownOptions::default();
+        options.math = true;
+        // A press on the formula puts the caret in its source.
+        let (session, get_pos) = (cx.session.clone(), cx.get_pos());
+        let edit = move |_: &PressEvent| {
+            let Some(pos) = get_pos() else { return };
+            let state = session.state();
+            let mut tr = state.tr();
+            tr.set_selection(TextSelection::create(state.doc(), pos + 1, None));
+            let _ = session.dispatch(tr);
+            session.focus();
+        };
+        view()
+            .gap_2()
+            .child(source.app_class(move || SharedString::from(if editing() { "" } else { "hidden" })))
+            .child(
+                view().items_center().on_press(edit).child(
+                    text_view()
+                        .markdown(move || Some(SharedString::from(current.get().text_content())))
+                        .options(options.clone()),
+                ),
+            )
+            .into_element()
+    }
+
+    fn editable_content_slot(&self) -> bool {
+        true
+    }
+
+    /// A raw block keeps its element as its text changes: its kind, which
+    /// decides its look, does not change.
+    fn update(&self, _: &Node, _: &[Decoration]) -> bool {
+        true
+    }
+}
+
+/// Marks the math block the caret is in, so it shows its source.
+struct Editing;
+
+fn key() -> PluginKey {
+    PluginKey::new("marknext-math-editing")
+}
+
+impl PluginSpec for Editing {
+    fn key(&self) -> PluginKey {
+        key()
+    }
+
+    fn decorations(&self, state: &EditorState) -> Option<DecorationSet> {
+        let head = state.selection().resolved_head();
+        let depth = (1..=head.depth).rev().find(|&d| {
+            let node = head.node(d);
+            node.ty().name() == RAW_BLOCK && is_math(node)
+        })?;
+        let attrs = BTreeMap::from([("class".to_owned(), json!(EDITING))]);
+        Some(DecorationSet::create(state.doc(), vec![Decoration::node(head.before(depth), head.after(depth), attrs)]))
+    }
+}
+
+pub fn editing() -> Plugin {
+    Arc::new(Editing)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relative_images_resolve_from_the_documents_folder() {
+        let folder = Path::new("/home/a b/notes");
+        assert_eq!(resolve("assets/x.png", Some(folder)), "file:///home/a%20b/notes/assets/x.png");
+        assert_eq!(resolve("/tmp/y.png", Some(folder)), "file:///tmp/y.png");
+        assert_eq!(resolve("https://e.com/z.png", Some(folder)), "https://e.com/z.png");
+        assert_eq!(resolve("x.png", None), "x.png");
+    }
+}

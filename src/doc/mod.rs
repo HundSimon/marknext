@@ -7,8 +7,11 @@
 //! changed.
 
 pub mod disk;
+pub mod assets;
 pub mod find;
 mod flash;
+mod focus;
+pub mod views;
 pub mod keys;
 pub mod merge;
 
@@ -22,7 +25,7 @@ use std::{
 use nsh_base::rich_editor::{
     model::{Fragment, Node},
     state::{EditorState, EditorStateConfig, TextSelection, Transaction},
-    view::{EditorSession, NodeViews},
+    view::EditorSession,
 };
 
 use crate::markdown::{self, Source};
@@ -120,6 +123,8 @@ fn state(doc: Node) -> Result<EditorState, String> {
         plugins.extend(markdown::plugins());
         plugins.push(flash::plugin());
         plugins.push(find::plugin());
+        plugins.push(focus::plugin());
+        plugins.push(views::editing());
         plugins
     })).map_err(|e| format!("{e:?}"))
 }
@@ -139,10 +144,16 @@ impl Document {
         let state = state(doc)?;
         let synced = state.doc().clone();
         let stamp = path.as_deref().and_then(Stamp::of);
-        Ok(Document {
-            session: EditorSession::new(state, NodeViews::new()),
-            inner: Arc::new(Mutex::new(Inner { path, source, synced, synced_text: text.to_owned(), stamp, theirs: None })),
-        })
+        let inner = Arc::new(Mutex::new(Inner { path, source, synced, synced_text: text.to_owned(), stamp, theirs: None }));
+        // Images are found from the document's folder, whichever file it shows.
+        let folder: views::Folder = {
+            let inner = inner.clone();
+            Arc::new(move || {
+                let path = inner.lock().unwrap_or_else(|e| e.into_inner()).path.clone()?;
+                std::path::absolute(path).ok()?.parent().map(Path::to_path_buf)
+            })
+        };
+        Ok(Document { session: EditorSession::new(state, views::node_views(folder)), inner })
     }
 
     /// Reads `path`; a file that does not exist yet opens empty.
@@ -578,6 +589,90 @@ impl Document {
         found.matches.len()
     }
 
+    /// Whether the caret is in a table.
+    pub fn in_table(&self) -> bool {
+        let state = self.session.state();
+        let head = state.selection().resolved_head();
+        (1..=head.depth).any(|d| head.node(d).ty().name() == "table")
+    }
+
+    /// Turns focus mode on or off; whether it is on now.
+    pub fn toggle_focus_mode(&self) -> bool {
+        let state = self.session.state();
+        let on = !focus::is_on(&state);
+        let mut tr = state.tr();
+        tr.set_meta(focus::SET, serde_json::Value::Bool(on));
+        tr.set_meta("addToHistory", serde_json::Value::Bool(false));
+        if let Ok(next) = state.apply(tr) {
+            self.session.update_state(next);
+        }
+        on
+    }
+
+    /// The Markdown around the caret, outermost first: `> · - · ## · **`.
+    pub fn syntax_at_caret(&self) -> String {
+        let state = self.session.state();
+        let head = state.selection().resolved_head();
+        let mut parts: Vec<String> = Vec::new();
+        for depth in 1..=head.depth {
+            let node = head.node(depth);
+            let attr = |name: &str| node.attrs().get(name).cloned().unwrap_or(serde_json::Value::Null);
+            let part = match node.ty().name() {
+                "heading" => format!("{} Heading {}", "#".repeat(attr("level").as_u64().unwrap_or(1) as usize), attr("level")),
+                "blockquote" => "> Quote".to_owned(),
+                "bulletList" => "- List".to_owned(),
+                "orderedList" => "1. List".to_owned(),
+                "taskList" => "- [ ] Tasks".to_owned(),
+                "codeBlock" => match attr("language").as_str() {
+                    Some(lang) if !lang.is_empty() => format!("```{lang}"),
+                    _ => "``` Code".to_owned(),
+                },
+                "table" => "| Table |".to_owned(),
+                markdown::RAW_BLOCK => match attr("kind").as_str() {
+                    Some("math") => "$$ Math".to_owned(),
+                    Some("frontMatter") => "--- Front matter".to_owned(),
+                    Some("html") => "<> HTML".to_owned(),
+                    Some("footnote") => "[^] Footnote".to_owned(),
+                    Some("definition") => "[]: Link definition".to_owned(),
+                    _ => "Source".to_owned(),
+                },
+                _ => continue,
+            };
+            parts.push(part);
+        }
+        let marks = state.stored_marks().map(<[_]>::to_vec).unwrap_or_else(|| head.marks());
+        for mark in marks {
+            let attr = |name: &str| mark.attrs().get(name).and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
+            parts.push(match mark.ty().name() {
+                "bold" => "**Bold**".to_owned(),
+                "italic" => "*Italic*".to_owned(),
+                "strike" => "~~Strike~~".to_owned(),
+                "code" => "`Code`".to_owned(),
+                "link" => format!("[Link]({})", attr("href")),
+                markdown::RAW_INLINE => match attr("kind").as_str() {
+                    "math" => "$Math$".to_owned(),
+                    "footnote" => "[^Footnote]".to_owned(),
+                    _ => "Source".to_owned(),
+                },
+                _ => continue,
+            });
+        }
+        parts.join(" · ")
+    }
+
+    /// Puts an image of `src` (a link, a path relative to the document) at
+    /// the cursor.
+    pub fn insert_image(&self, src: &str, alt: &str) -> Result<(), String> {
+        let state = self.session.state();
+        let schema = state.doc().ty().schema().clone();
+        let attrs = [("src".to_owned(), serde_json::Value::from(src)), ("alt".to_owned(), serde_json::Value::from(alt))].into_iter().collect();
+        let node = schema.node("image", Some(attrs), Fragment::empty(), Vec::new()).map_err(|e| format!("{e:?}"))?;
+        let mut tr = state.tr();
+        tr.replace_selection_with(node, false);
+        self.show(&state, tr);
+        Ok(())
+    }
+
     pub fn clear_flash(&self) {
         let state = self.session.state();
         if !flash::shown(&state) {
@@ -837,6 +932,42 @@ mod block_tests {
         document.go_to_line(7, "");
         assert_eq!(document.session.state().selection().resolved_from().index(0), 2);
         assert_eq!(document.headings(), vec![Heading { level: 1, text: "A".into(), pos: 0 }]);
+    }
+
+    #[test]
+    fn the_caret_says_what_markdown_it_is_in() {
+        let document = doc("> - ## A **b** [cd](u)\n");
+        let state = document.session.state();
+        let at = find::matches(state.doc(), "b")[0].0 + 1;
+        document.select(at, at);
+        assert_eq!(document.syntax_at_caret(), "> Quote · - List · ## Heading 2 · **Bold**");
+        let at = find::matches(state.doc(), "cd")[0].0 + 1;
+        document.select(at, at);
+        assert_eq!(document.syntax_at_caret(), "> Quote · - List · ## Heading 2 · [Link](u)");
+    }
+
+    #[test]
+    fn focus_mode_dims_the_other_blocks_and_images_go_in() {
+        let document = doc("one\n\ntwo\n");
+        assert!(document.toggle_focus_mode());
+        assert!(!document.toggle_focus_mode());
+        cursor_in(&document, 1);
+        document.insert_image("assets/x.png", "x").unwrap();
+        assert!(document.markdown().contains("![x](assets/x.png)"), "{}", document.markdown());
+    }
+
+    #[test]
+    fn a_line_break_in_a_table_cell_is_written_as_html() {
+        let document = doc("| a |\n| --- |\n| bc |\n");
+        let state = document.session.state();
+        let at = find::matches(state.doc(), "bc")[0].0 + 1;
+        document.select(at, at);
+        let state = document.session.state();
+        let br = state.doc().ty().schema().node("hardBreak", None, Fragment::empty(), Vec::new()).unwrap();
+        let mut tr = state.tr();
+        tr.replace_selection_with(br, false);
+        document.session.update_state(state.apply(tr).unwrap());
+        assert_eq!(document.markdown(), "| a |\n| --- |\n| b<br>c |\n");
     }
 
     #[test]

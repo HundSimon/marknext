@@ -13,7 +13,7 @@ use std::{
 use nsh_base::{
     CommandItem, EditorApi, MarkdownOptions, TreeApi, TreeEntry, TreeItem, command, diff_view, dialog, editor, input,
     h_resizable, resizable_panel,
-    rich_editor::view::{RichEditorChange, rich_editor},
+    rich_editor::view::{RichEditorChange, RichEditorPastedFiles, RichEditorSelection, rich_editor},
     text_view, theme, title_bar, tree,
 };
 use nsh_core::{
@@ -31,7 +31,7 @@ use crate::{
         profiles,
     },
     commands::{self, Binding, COMMANDS, Region, fuzzy},
-    doc::{Blocks, DiskChange, Document, Heading, disk::Stamp},
+    doc::{Blocks, DiskChange, Document, Heading, assets, disk::Stamp},
     markdown,
     settings::{self, Draft, Recent, Session},
     ui,
@@ -176,6 +176,8 @@ struct Ctx {
     session_file: Option<PathBuf>,
     /// The session as last written, to write it only when it changed.
     remembered: Rc<RefCell<String>>,
+    /// The Markdown around the caret, for the status line.
+    hint: Signal<String>,
     source_ref: ComponentRef<nsh_base::Editor>,
     recent: Rc<RefCell<Recent>>,
     draft: Draft,
@@ -193,7 +195,15 @@ impl Ctx {
         self.conflict.set(self.document.has_conflict());
         self.update_outline();
         self.update_find_status();
+        self.update_hint();
         self.remember();
+    }
+
+    fn update_hint(&self) {
+        let hint = if self.source_mode.get_untracked() { String::new() } else { self.document.syntax_at_caret() };
+        if hint != self.hint.get_untracked() {
+            self.hint.set(hint);
+        }
     }
 
     fn update_outline(&self) {
@@ -442,6 +452,135 @@ impl Ctx {
             n => format!("Replaced {n} matches (Ctrl+Z takes them back)"),
         });
         self.update_find_status();
+    }
+
+    /// The document's folder, where its images go; says why when it has
+    /// none.
+    fn image_folder(&self) -> Option<PathBuf> {
+        let folder = folder_of(self.document.path());
+        if folder.is_none() {
+            self.say("Save the document first: its images go in an assets folder beside it");
+        }
+        folder
+    }
+
+    /// Puts in images given as links; `at`: where they were dropped.
+    fn put_images(&self, links: Vec<String>, at: Option<usize>) {
+        if links.is_empty() {
+            return;
+        }
+        if self.source_mode.get_untracked() {
+            self.toggle_source_mode();
+        }
+        if let Some(pos) = at {
+            self.document.select(pos, pos);
+        }
+        for link in &links {
+            let alt = Path::new(link).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            if let Err(e) = self.document.insert_image(link, &alt) {
+                self.say(e);
+                return;
+            }
+        }
+        self.edited();
+        self.say(match links.as_slice() {
+            [one] => format!("Put in {one}"),
+            more => format!("Put in {} images", more.len()),
+        });
+    }
+
+    /// Image files (by `file:` URL) dropped or pasted from a file manager.
+    fn bring_in_files(&self, uris: &[String], at: Option<usize>) {
+        let paths: Vec<PathBuf> = uris.iter().filter_map(|u| assets::path_of_url(u)).collect();
+        let (images, others): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| assets::is_image(p));
+        if images.is_empty() {
+            // A Markdown file dropped on the window opens.
+            match others.into_iter().find(|p| workspace::is_markdown(p) || p.is_dir()) {
+                Some(path) => self.open_path(path),
+                None => self.say("Only images and Markdown files can be dropped here"),
+            }
+            return;
+        }
+        let Some(folder) = self.image_folder() else { return };
+        let mut links = Vec::new();
+        for image in images {
+            match assets::bring_in(&folder, &image) {
+                Ok(link) => links.push(link),
+                Err(e) => self.say(format!("{}: {e}", image.display())),
+            }
+        }
+        self.put_images(links, at);
+    }
+
+    fn paste_files(&self, pasted: &RichEditorPastedFiles) {
+        let images: Vec<_> = pasted.files.iter().filter(|f| f.mime.starts_with("image/")).collect();
+        if images.is_empty() {
+            self.bring_in_files(&pasted.uris, None);
+            return;
+        }
+        let Some(folder) = self.image_folder() else { return };
+        let mut links = Vec::new();
+        for file in images {
+            match assets::store(&folder, &file.name, &file.mime, &file.data) {
+                Ok(link) => links.push(link),
+                Err(e) => self.say(format!("{}: {e}", file.name)),
+            }
+        }
+        self.put_images(links, None);
+    }
+
+    fn insert_image_dialog(&self) {
+        let ctx = self.clone();
+        let mut dialog = OpenDialog::files().multiple(true).filter(FileFilter::new("Images", ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif"]));
+        if let Some(dir) = folder_of(self.document.path()) {
+            dialog = dialog.directory(dir);
+        }
+        spawn(async move {
+            match pick_paths(dialog).await {
+                Ok(Some(paths)) => {
+                    let uris: Vec<String> = paths.iter().map(|p| crate::doc::views::file_url(p)).collect();
+                    ctx.bring_in_files(&uris, None);
+                }
+                Ok(None) => {}
+                Err(e) => ctx.say(format!("No open dialog: {e}")),
+            }
+        });
+    }
+
+    fn export_html(&self) {
+        self.sync_source();
+        let ctx = self.clone();
+        let title = self.document.title();
+        let stem = Path::new(&title).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or(title.clone());
+        let mut dialog = SaveDialog::new().filter(FileFilter::new("Web page", ["html"])).file_name(format!("{stem}.html"));
+        if let Some(dir) = folder_of(self.document.path()) {
+            dialog = dialog.directory(dir);
+        }
+        spawn(async move {
+            match pick_save_path(dialog).await {
+                Ok(Some(path)) => {
+                    let page = crate::export::html(&ctx.document.markdown(), &stem);
+                    match page.and_then(|page| crate::doc::disk::write_atomic(&path, page.as_bytes()).map_err(|e| e.to_string())) {
+                        Ok(()) => ctx.say(format!("Exported {}", path.display())),
+                        Err(e) => ctx.say(format!("Export failed: {e}")),
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => ctx.say(format!("No save dialog: {e}")),
+            }
+        });
+    }
+
+    /// Runs a table command; outside a table it says so.
+    fn table(&self, name: &str) {
+        if self.source_mode.get_untracked() {
+            self.say("Table commands work in the rich text view (Toggle Source Mode)");
+            return;
+        }
+        let Some(command) = markdown::command(name, &Value::Null) else { return };
+        if !self.document.session.run(&command) {
+            self.say("Put the cursor in a table first");
+        }
     }
 
     /// A later launch of the app handed over its command line.
@@ -977,6 +1116,25 @@ impl Ctx {
             "edit::Table" => self.format("insertTable", json!({ "rows": 3, "cols": 3, "withHeaderRow": true })),
             "edit::HorizontalRule" => self.format("setHorizontalRule", Value::Null),
             "view::ToggleSourceMode" => self.toggle_source_mode(),
+            "view::FocusMode" => {
+                if self.source_mode.get_untracked() {
+                    self.say("Focus mode works in the rich text view (Toggle Source Mode)");
+                } else if self.document.toggle_focus_mode() {
+                    self.say("Focus mode: the other blocks are dimmed (F8 again ends it)");
+                } else {
+                    self.say("Focus mode is off");
+                }
+            }
+            "edit::InsertImage" => self.insert_image_dialog(),
+            "file::ExportHtml" => self.export_html(),
+            "table::AddRowBelow" => self.table("addRowAfter"),
+            "table::AddRowAbove" => self.table("addRowBefore"),
+            "table::AddColumnRight" => self.table("addColumnAfter"),
+            "table::AddColumnLeft" => self.table("addColumnBefore"),
+            "table::DeleteRow" => self.table("deleteRow"),
+            "table::DeleteColumn" => self.table("deleteColumn"),
+            "table::ToggleHeaderRow" => self.table("toggleHeaderRow"),
+            "table::Delete" => self.table("deleteTable"),
             "view::ToggleAgentPanel" => {
                 if self.panel_shown.get_untracked() {
                     self.panel_shown.set(false);
@@ -1168,6 +1326,7 @@ pub fn shell() -> impl IntoElement {
         search_gen: Rc::new(Cell::new(0)),
         session_file,
         remembered: Rc::new(RefCell::new(String::new())),
+        hint: signal(String::new()),
         source_ref: component_ref::<nsh_base::Editor>(),
         recent: Rc::new(RefCell::new(recent)),
         draft,
@@ -1224,8 +1383,11 @@ pub fn shell() -> impl IntoElement {
         let ctx = ctx.clone();
         move || {
             let on_change = ctx.clone();
+            let (on_paste, on_select) = (ctx.clone(), ctx.clone());
             rich_editor()
                 .editor(ctx.document.session.clone())
+                .on_paste_files(move |pasted: &RichEditorPastedFiles| on_paste.paste_files(pasted))
+                .on_selection_change(move |_: &RichEditorSelection| on_select.update_hint())
                 .classes(ui::document_classes())
                 .placeholder("Start writing")
                 .test_id("document")
@@ -1257,9 +1419,16 @@ pub fn shell() -> impl IntoElement {
     };
     let document_view = {
         let source_mode = ctx.source_mode;
+        let on_drop = ctx.clone();
         // The session outlives the view, so the rich text view can be made
         // again after source mode with its state, history and selection.
-        view().flex_1().child(dynamic(move || if source_mode.get() { untracked(&source) } else { untracked(&rich) }))
+        view()
+            .flex_1()
+            .on_file_drop(move |dropped: &FileDropEvent| {
+                let at = dropped.page_position.and_then(|p| on_drop.document.session.pos_at_page_coords(p));
+                on_drop.bring_in_files(&dropped.uris, at);
+            })
+            .child(dynamic(move || if source_mode.get() { untracked(&source) } else { untracked(&rich) }))
     };
 
     let panel = ctx.panel.clone();
@@ -1315,6 +1484,21 @@ pub fn shell() -> impl IntoElement {
     {
         let ctx = ctx.clone();
         crate::doc::keys::set_hook(Some(Rc::new(move |key: &str| {
+            // In a table, Ctrl+Enter adds a row and Ctrl+Shift+Backspace
+            // takes one away; elsewhere they stay the editor's.
+            let table = match key {
+                "mod+enter" => Some("table::AddRowBelow"),
+                "mod+shift+backspace" => Some("table::DeleteRow"),
+                _ => None,
+            };
+            if let Some(id) = table {
+                if !ctx.document.in_table() {
+                    return false;
+                }
+                let ctx = ctx.clone();
+                set_timeout(Duration::ZERO, move || ctx.run(id));
+                return true;
+            }
             if ctx.ai.shown.get_untracked().is_none() {
                 // Escape in the document closes the find bar.
                 if key == "escape" && ctx.find.open.get_untracked() {
@@ -1874,12 +2058,13 @@ pub fn shell() -> impl IntoElement {
                 .child(resizable_panel().size(px(460.0)).min_size(px(240.0)).visible(ctx.panel_shown).child(panel.view())),
         )
         .child(
-            text(ctx.status)
-                .test_id("status")
-                .text_xs()
+            view()
+                .flex_row()
+                .gap_3()
                 .px_3()
                 .py_1()
-                .text_color(move || theme().muted_foreground),
+                .child(text(ctx.status).test_id("status").text_xs().flex_1().truncate().text_color(move || theme().muted_foreground))
+                .child(text({ let hint = ctx.hint; move || hint.get() }).test_id("hint").text_xs().text_color(move || theme().muted_foreground)),
         )
         .child(when(document_focused, document_keys))
         .child(when(ctx.find.open, find_keys))

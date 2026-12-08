@@ -216,7 +216,8 @@ impl Writer<'_> {
                 .map(|c| {
                     let cell = row.child(c);
                     let text = (0..cell.child_count()).map(|p| self.inline(cell.child(p))).collect::<Vec<_>>().join(" ");
-                    text.replace('\n', " ").replace('|', "\\|")
+                    // A cell is one line: a line break in it is HTML's.
+                    text.replace("\\\n", "<br>").replace("  \n", "<br>").replace('\n', " ").replace('|', "\\|")
                 })
                 .collect();
             lines.push(format!("| {} |", cells.join(" | ")));

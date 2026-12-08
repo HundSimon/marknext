@@ -10,6 +10,7 @@ pub mod settings;
 mod shell;
 pub mod startup;
 pub mod term;
+pub mod export;
 mod ui;
 pub mod workspace;
 

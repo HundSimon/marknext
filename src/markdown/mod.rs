@@ -87,7 +87,7 @@ impl Source {
     }
 }
 
-fn options() -> ParseOptions {
+pub(crate) fn options() -> ParseOptions {
     ParseOptions {
         constructs: Constructs {
             frontmatter: true,

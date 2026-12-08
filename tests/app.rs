@@ -464,6 +464,39 @@ fn the_sidebar_shows_the_folder_and_the_outline() {
     assert_eq!(titles, 2, "{:?}", app.screen().texts());
 }
 
+#[test]
+fn table_keys_add_and_delete_rows_and_the_status_line_shows_the_markdown() {
+    let mut app = start();
+    app.type_text("id:document", "").unwrap();
+    app.press_key("ctrl+home").unwrap();
+    app.settle();
+    assert!(until(&mut app, Duration::from_secs(2), |a| shows(a, "--- Front matter")), "{:?}", app.screen().texts());
+    app.press_key("ctrl+end").unwrap();
+    app.press_key("ctrl+t").unwrap();
+    app.settle();
+    assert!(until(&mut app, Duration::from_secs(2), |a| shows(a, "| Table |")), "{:?}", app.screen().texts());
+    app.press_key("ctrl+enter").unwrap();
+    app.press_key("ctrl+enter").unwrap();
+    app.press_key("ctrl+shift+backspace").unwrap();
+    app.press_key("ctrl+s").unwrap();
+    app.settle();
+    let rows = on_disk().lines().filter(|l| l.starts_with('|')).count();
+    // A header, its rule, two rows from Insert Table, one added.
+    assert_eq!(rows, 5, "{}", on_disk());
+}
+
+#[test]
+fn f8_turns_focus_mode_on_and_off() {
+    let mut app = start();
+    app.type_text("id:document", "").unwrap();
+    app.press_key("f8").unwrap();
+    app.settle();
+    assert!(shows(&app, "Focus mode: the other blocks are dimmed (F8 again ends it)"), "{:?}", app.screen().texts());
+    app.press_key("f8").unwrap();
+    app.settle();
+    assert!(shows(&app, "Focus mode is off"), "{:?}", app.screen().texts());
+}
+
 /// Runs the real `claude -p` once. Needs claude signed in, so it only runs
 /// when asked: `cargo test --test app real_claude -- --ignored --nocapture`.
 #[test]

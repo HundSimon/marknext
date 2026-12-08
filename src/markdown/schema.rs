@@ -61,6 +61,10 @@ fn raw_inline() -> MarkSpec {
     spec.code = true;
     spec.excludes = Some("_".into());
     spec.to_dom = Some(DomOutputSpec::tag("code").attr("data-type", RAW_INLINE).hole());
+    // What the source is ("math", "footnote", "html", "other"), for its look.
+    let mut kind = style_attr();
+    kind.default = Some(Value::from("other"));
+    spec.attrs = vec![("kind".into(), kind)];
     spec
 }
 

@@ -204,7 +204,13 @@ impl Reader<'_> {
     }
 
     fn raw_inline(&self, node: &mdast::Node, marks: &[Mark]) -> Vec<Node> {
-        let marks = self.with(marks, self.mark(RAW_INLINE, Attrs::new()));
+        let kind = match node {
+            mdast::Node::InlineMath(_) => "math",
+            mdast::Node::FootnoteReference(_) => "footnote",
+            mdast::Node::Html(_) => "html",
+            _ => "other",
+        };
+        let marks = self.with(marks, self.mark(RAW_INLINE, attrs(&[("kind", Value::from(kind))])));
         self.text(&self.source(node).replace("\r\n", "\n"), &marks)
     }
 

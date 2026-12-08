@@ -1,6 +1,7 @@
 //! Keys the window takes from the rich text editor while it needs them.
 //!
-//! The editor handles Enter and Escape itself, before the app's key
+//! The editor handles Enter, Escape, Ctrl+Enter (a line break) and
+//! Ctrl+Shift+Backspace itself, before the app's key
 //! bindings see them, so a binding cannot claim them. This plugin comes
 //! first among the editor's and offers those keys to a hook the window
 //! sets; the editor gets them when the hook declines.
@@ -15,8 +16,9 @@ thread_local! {
     static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
 }
 
-/// Sets what is offered `"enter"`, `"alt+enter"` and `"escape"` from the
-/// editor; it returns whether it took the key.
+/// Sets what is offered `"enter"`, `"alt+enter"`, `"escape"`,
+/// `"mod+enter"` and `"mod+shift+backspace"` from the editor; it returns
+/// whether it took the key.
 pub fn set_hook(hook: Option<Hook>) {
     HOOK.with(|h| *h.borrow_mut() = hook);
 }
@@ -29,11 +31,13 @@ impl PluginSpec for Keys {
     }
 
     fn handle_key_down(&self, _: &EditorState, event: &KeyEvent, _: &mut dyn FnMut(Transaction)) -> bool {
-        let others = event.mod_key || event.ctrl || event.shift || event.meta;
-        let name = match (event.key.as_str(), event.alt, others) {
-            ("Enter", false, false) => "enter",
-            ("Enter", true, false) => "alt+enter",
-            ("Escape", false, false) => "escape",
+        let modifier = event.mod_key || event.ctrl || event.meta;
+        let name = match (event.key.as_str(), modifier, event.alt, event.shift) {
+            ("Enter", false, false, false) => "enter",
+            ("Enter", false, true, false) => "alt+enter",
+            ("Escape", false, false, false) => "escape",
+            ("Enter", true, false, false) => "mod+enter",
+            ("Backspace", true, false, true) => "mod+shift+backspace",
             _ => return false,
         };
         let hook = HOOK.with(|h| h.borrow().clone());

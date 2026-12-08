@@ -48,6 +48,7 @@ pub fn document_classes() -> RichEditorClasses {
         ("codeBlock", "my-3 px-4 py-3 rounded-md bg-(--code) font-mono text-sm leading-6"),
         ("rawBlock", "my-3 px-4 py-3 rounded-md bg-(--code) font-mono text-sm leading-6 text-muted-foreground"),
         ("rawBlock[kind=frontMatter]", "mt-0 mb-6"),
+        ("rawBlock[kind=footnote]", "bg-transparent px-0 py-1 my-1 font-sans text-sm leading-6"),
         ("bulletList", "my-2 pl-7"),
         ("orderedList", "my-2 pl-7"),
         ("taskList", "my-2 pl-1"),
@@ -65,6 +66,8 @@ pub fn document_classes() -> RichEditorClasses {
         ("strike", "line-through text-muted-foreground"),
         ("code", "font-mono text-sm px-1 rounded-sm bg-(--code)"),
         ("rawInline", "font-mono text-sm text-muted-foreground"),
+        ("rawInline[kind=math]", "text-(--quote) italic"),
+        ("rawInline[kind=footnote]", "text-primary text-xs"),
         ("link", "text-primary underline underline-offset-2"),
     ]));
     classes

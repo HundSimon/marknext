@@ -1,0 +1,132 @@
+//! Images that come into a document from outside (pasted, dropped, picked)
+//! go in an `assets` folder next to it, linked by a relative path, so the
+//! document and its images move together. An image already in the
+//! document's folder or under it is linked where it is.
+
+use std::{
+    io,
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+const FOLDER: &str = "assets";
+const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif"];
+
+pub fn is_image(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| IMAGE_EXTENSIONS.iter().any(|i| i.eq_ignore_ascii_case(e)))
+}
+
+/// The path a `file://` URL names.
+pub fn path_of_url(url: &str) -> Option<PathBuf> {
+    let rest = url.strip_prefix("file://")?;
+    // `file://host/path`: only the local host's are files here.
+    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+    let bytes = rest.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && let Some(byte) = rest.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok())
+        {
+            out.push(byte);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    Some(PathBuf::from(String::from_utf8(out).ok()?))
+}
+
+/// A file name that keeps letters, digits, `-`, `_` and `.`, with spaces
+/// as `-`, so the link needs no escaping.
+fn clean(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| if c.is_whitespace() { '-' } else { c })
+        .filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .collect();
+    cleaned.trim_matches('.').to_owned()
+}
+
+/// `name` in `dir`, or `name-2`, `name-3`… when that is taken.
+fn free_name(dir: &Path, name: &str) -> PathBuf {
+    let path = Path::new(name);
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("image");
+    let ext = path.extension().and_then(|e| e.to_str()).map(|e| format!(".{e}")).unwrap_or_default();
+    (1..)
+        .map(|n| if n == 1 { dir.join(name) } else { dir.join(format!("{stem}-{n}{ext}")) })
+        .find(|p| !p.exists())
+        .expect("some name is free")
+}
+
+/// The link from `folder` to `path`, with `/` between parts.
+fn link(folder: &Path, path: &Path) -> String {
+    let relative = path.strip_prefix(folder).unwrap_or(path);
+    relative.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("/")
+}
+
+/// Writes `bytes` (an image pasted as data, named `name`, of type `mime`)
+/// into the assets folder; the link to it.
+pub fn store(folder: &Path, name: &str, mime: &str, bytes: &[u8]) -> io::Result<String> {
+    let mut name = clean(name);
+    // A screenshot comes as `image.png`: give it a name of its own.
+    if name.is_empty() || name.starts_with("image.") || !name.contains('.') {
+        let ext = mime.strip_prefix("image/").map(|e| if e == "jpeg" { "jpg" } else { e }).unwrap_or("png");
+        let secs = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        name = format!("pasted-{secs}.{}", clean(ext));
+    }
+    let dir = folder.join(FOLDER);
+    std::fs::create_dir_all(&dir)?;
+    let path = free_name(&dir, &name);
+    crate::doc::disk::write_atomic(&path, bytes)?;
+    Ok(link(folder, &path))
+}
+
+/// Links the image file `source`: where it is when it is under `folder`,
+/// else copied into the assets folder.
+pub fn bring_in(folder: &Path, source: &Path) -> io::Result<String> {
+    let source = std::path::absolute(source)?;
+    if source.starts_with(folder) {
+        return Ok(link(folder, &source));
+    }
+    let name = source.file_name().map(|n| clean(&n.to_string_lossy())).filter(|n| !n.is_empty()).unwrap_or_else(|| "image.png".into());
+    let dir = folder.join(FOLDER);
+    std::fs::create_dir_all(&dir)?;
+    let path = free_name(&dir, &name);
+    std::fs::copy(&source, &path)?;
+    Ok(link(folder, &path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn urls_and_names() {
+        assert_eq!(path_of_url("file:///tmp/a%20b.png"), Some(PathBuf::from("/tmp/a b.png")));
+        assert_eq!(path_of_url("https://x/y.png"), None);
+        assert_eq!(clean("My Screen shot (1).PNG"), "My-Screen-shot-1.PNG");
+        assert!(is_image(Path::new("a.JPG")) && !is_image(Path::new("a.md")));
+    }
+
+    #[test]
+    fn images_land_in_assets_under_free_names() {
+        let dir = std::env::temp_dir().join(format!("marknext-assets-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let first = store(&dir, "cat photo.png", "image/png", b"x").unwrap();
+        let second = store(&dir, "cat photo.png", "image/png", b"y").unwrap();
+        assert_eq!((first.as_str(), second.as_str()), ("assets/cat-photo.png", "assets/cat-photo-2.png"));
+        assert!(store(&dir, "image.png", "image/png", b"z").unwrap().starts_with("assets/pasted-"));
+        std::fs::write(dir.join("sub/here.png"), b"h").unwrap();
+        assert_eq!(bring_in(&dir, &dir.join("sub/here.png")).unwrap(), "sub/here.png");
+        let outside = std::env::temp_dir().join(format!("marknext-outside-{}.png", std::process::id()));
+        std::fs::write(&outside, b"o").unwrap();
+        let linked = bring_in(&dir, &outside).unwrap();
+        assert!(linked.starts_with("assets/marknext-outside-") && dir.join(&linked).is_file());
+        std::fs::remove_dir_all(dir).unwrap();
+        std::fs::remove_file(outside).unwrap();
+    }
+}
