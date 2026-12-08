@@ -11,9 +11,11 @@ These work whether the document or the agent panel has the focus.
 |---|---|
 | mod+shift+p | Show all commands |
 | ctrl+` | Toggle the agent panel |
+| mod+shift+l | Toggle the sidebar |
+| mod+shift+e | Show the files in the sidebar |
 | ctrl+shift+` | Start an agent in a new tab |
 | ctrl+pagedown, ctrl+pageup | Next and previous agent tab |
-| f6, shift+f6 | Move the focus between the document and the agent panel |
+| f6, shift+f6 | Move the focus between the sidebar, the document and the agent panel |
 
 ## In the document
 
@@ -26,7 +28,11 @@ running there, so Ctrl+P, Ctrl+S or Ctrl+O reach the shell or the agent untouche
 | mod+o | Open file |
 | mod+s | Save |
 | mod+shift+s | Save as |
-| mod+p | Open a recent file |
+| mod+p | Go to a file: recent files, then the folder's |
+| mod+shift+o | Go to a heading |
+| mod+shift+f | Search the folder's Markdown files |
+| mod+f | Find |
+| mod+h | Find and replace |
 | mod+/ | Toggle source mode |
 | mod+0 | Paragraph |
 | mod+1 to mod+6 | Heading 1 to 6 |
@@ -49,6 +55,28 @@ prompt without Enter, so you can finish the question. The document is saved firs
 profiles and their reference formats can be changed in `settings.json`; see `src/agent/profiles.rs`.
 
 The editor's own keys (arrows, Home and End, undo and redo, Enter and Backspace in lists) work as usual.
+
+## Find and replace
+
+Ctrl+F opens a bar above the document with the selected text, or the last search. Every match is highlighted as you
+type, and the bar counts them. Enter or F3 goes to the next match and Shift+F3 to the one before. Ctrl+H adds a
+replace field: Enter there replaces the current match and goes to the next, and Ctrl+Alt+Enter (or "All") replaces
+every match in one step that Ctrl+Z takes back. Escape closes the bar, from its fields or from the document. Case is
+ignored unless the search has capitals.
+
+## The workspace
+
+The workspace is the folder the sidebar, Go to File and Search in Files look in. It is the folder given on the command
+line or opened with Open Folder (in the palette), or else the git repository the file is in, or else the file's
+folder. In a repository the files are those git lists, so ignored files stay out. Agents start there too.
+
+The sidebar shows the folder's Markdown files or the document's outline. In the files, Enter opens a file and the
+arrows move and open folders. In the outline, moving to a heading scrolls the document there and Enter puts the
+cursor in it. Search in Files uses `rg`, or `grep` where rg is not installed; picking a result opens the file with
+the match selected.
+
+Started without a file, Marknext opens the last workspace and file, with the cursor where it was. On Linux it runs
+once: `marknext notes.md` while it runs opens `notes.md` in the window that is already open.
 
 ## Changing keys
 
