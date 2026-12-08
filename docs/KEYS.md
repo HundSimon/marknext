@@ -11,6 +11,9 @@ These work whether the document or the agent panel has the focus.
 |---|---|
 | mod+shift+p | Show all commands |
 | ctrl+` | Toggle the agent panel |
+| ctrl+shift+` | Start an agent in a new tab |
+| ctrl+pagedown, ctrl+pageup | Next and previous agent tab |
+| f6, shift+f6 | Move the focus between the document and the agent panel |
 
 ## In the document
 
@@ -37,6 +40,12 @@ running there, so Ctrl+P, Ctrl+S or Ctrl+O reach the shell or the agent untouche
 | mod+shift+[ | Ordered list |
 | mod+shift+x | Task list |
 | mod+t | Insert a table |
+| mod+alt+r | Send a reference to the current block or selection to the agent |
+| mod+alt+s | Send the current block or selection itself to the agent |
+
+A reference is the file and line range in the agent's own syntax (`@note.md#L12-14` for Claude Code), pasted at its
+prompt without Enter, so you can finish the question. The document is saved first so the lines match the file. Agent
+profiles and their reference formats can be changed in `settings.json`; see `src/agent/profiles.rs`.
 
 The editor's own keys (arrows, Home and End, undo and redo, Enter and Backspace in lists) work as usual.
 

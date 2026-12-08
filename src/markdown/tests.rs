@@ -171,3 +171,16 @@ fn the_format_commands_exist() {
         assert!(names.iter().any(|n| n == name), "{name} missing from {names:?}");
     }
 }
+
+#[test]
+fn lines_give_each_block_its_place_in_the_text() {
+    let text = "---\na: 1\n---\n\n# Title\n\n* one\n* two\n\n\nlast\n";
+    let (doc, source) = parse(&schema(), text).unwrap();
+    let (_, written) = serialize(&doc, &source);
+    let lines: Vec<(String, usize, usize)> =
+        written.lines().into_iter().map(|(n, s, e)| (n.ty().name().to_owned(), s, e)).collect();
+    assert_eq!(
+        lines,
+        [(RAW_BLOCK.to_owned(), 1, 3), ("heading".to_owned(), 5, 5), ("bulletList".to_owned(), 7, 8), ("paragraph".to_owned(), 11, 11)]
+    );
+}

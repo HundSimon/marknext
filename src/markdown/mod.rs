@@ -68,6 +68,20 @@ impl Source {
         }
     }
 
+    /// Each top-level node written, with the lines (from 1, inclusive)
+    /// its chunk spans in the text this source was made with.
+    pub fn lines(&self) -> Vec<(Node, usize, usize)> {
+        let count = |s: &str| s.matches('\n').count();
+        let mut line = 1 + count(&self.prefix);
+        let mut out = Vec::new();
+        for chunk in &self.chunks {
+            let end = line + count(&chunk.text);
+            out.extend(chunk.nodes.iter().map(|n| (n.clone(), line, end)));
+            line = end + count(&chunk.gap_after);
+        }
+        out
+    }
+
     fn eol(&self) -> &'static str {
         if self.crlf { "\r\n" } else { "\n" }
     }

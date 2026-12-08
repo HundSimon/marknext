@@ -108,6 +108,12 @@ pub fn spawn(command: &PtyCommand, size: PtySize) -> io::Result<(PtyMaster, Chil
     Ok((PtyMaster { file: master }, child))
 }
 
+/// Hangs up the program `pid` started in a pseudo-terminal, as closing the
+/// terminal window would.
+pub fn hang_up(pid: u32) {
+    sys::hang_up(pid);
+}
+
 /// Whether a read error means the program's side closed (Linux's `EIO`).
 pub fn is_hangup(error: &io::Error) -> bool {
     error.raw_os_error() == Some(sys::EIO)
@@ -167,6 +173,20 @@ mod sys {
         fn ptsname_r(fd: c_int, buf: *mut c_char, len: usize) -> c_int;
         fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
         fn setsid() -> c_int;
+        fn kill(pid: c_int, signal: c_int) -> c_int;
+    }
+
+    /// SIGHUP: what a closing terminal sends its session.
+    const SIGHUP: c_int = 1;
+
+    /// Sends the hangup a closed terminal would to the session `pid`
+    /// leads (the program and what it started).
+    pub(super) fn hang_up(pid: u32) {
+        // The program leads its own session and process group, so the
+        // negative pid reaches the whole group.
+        unsafe {
+            kill(-(pid as c_int), SIGHUP);
+        }
     }
 
     fn check(ret: c_int) -> io::Result<()> {
@@ -253,6 +273,8 @@ mod sys {
     }
 
     pub(super) fn make_session_leader(_: &mut Command) {}
+
+    pub(super) fn hang_up(_: u32) {}
 }
 
 #[cfg(all(test, unix))]

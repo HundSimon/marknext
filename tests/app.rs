@@ -109,7 +109,7 @@ fn the_palette_opens_over_a_focused_terminal_and_ctrl_p_stays_with_the_shell() {
     app.press_key("ctrl+`").unwrap();
     app.settle();
     // The terminal has the keyboard focus once typed into.
-    app.type_text("id:agent-terminal", "").unwrap();
+    app.type_text("id:agent-terminal-1", "").unwrap();
     app.press_key("ctrl+p").unwrap();
     app.settle();
     assert!(!shows(&app, "Open a recent file"), "ctrl+p left the terminal: {:?}", app.screen().texts());
@@ -186,7 +186,7 @@ fn the_agent_panel_runs_a_shell_through_the_pty() {
     let mut app = start();
     app.press_key("ctrl+`").unwrap();
     app.settle();
-    app.type_text("id:agent-terminal", "echo marknext-$((1+1))\r").unwrap();
+    app.type_text("id:agent-terminal-1", "echo marknext-$((1+1))\r").unwrap();
     app.wait_for_within("marknext-2", Duration::from_secs(10)).unwrap();
 }
 
@@ -202,4 +202,60 @@ fn formatting_keys_change_the_block_and_save_in_markdown() {
     assert!(text.ends_with("\n## Last paragraph with snake_case and a [ref link][r].\n"), "{text:?}");
     // Everything above the changed block is as it was.
     assert!(text.starts_with(&TEXT[..TEXT.find("Last paragraph").unwrap()]), "{text:?}");
+}
+
+#[test]
+fn agent_tabs_keep_their_programs_apart() {
+    let mut app = start();
+    app.press_key("ctrl+`").unwrap();
+    app.settle();
+    app.type_text("id:agent-terminal-1", "echo first-$((1+1))\r").unwrap();
+    app.wait_for_within("first-2", Duration::from_secs(10)).unwrap();
+    // A second shell from the agent list: the shell is listed first.
+    app.press_key("ctrl+shift+`").unwrap();
+    app.wait_for("Start an agent").unwrap();
+    app.press_key("enter").unwrap();
+    app.settle();
+    app.type_text("id:agent-terminal-2", "echo second-$((2+2))\r").unwrap();
+    assert!(until(&mut app, Duration::from_secs(10), |a| shows(a, "second-4")), "{:?}", app.screen().texts());
+    // Back to the first tab: its screen is as it was.
+    app.press_key("ctrl+pageup").unwrap();
+    app.settle();
+    assert!(shows(&app, "first-2"), "{:?}", app.screen().texts());
+}
+
+#[test]
+fn an_ended_program_starts_again_on_enter() {
+    let mut app = start();
+    app.press_key("ctrl+`").unwrap();
+    app.settle();
+    app.type_text("id:agent-terminal-1", "exit\r").unwrap();
+    assert!(until(&mut app, Duration::from_secs(10), |a| shows(a, "press Enter to start again")), "{:?}", app.screen().texts());
+    assert!(shows(&app, "(ended)"), "{:?}", app.screen().texts());
+    app.type_text("id:agent-terminal-1", "\r").unwrap();
+    assert!(until(&mut app, Duration::from_secs(10), |a| !shows(a, "(ended)")), "{:?}", app.screen().texts());
+    app.type_text("id:agent-terminal-1", "echo again-$((1+2))\r").unwrap();
+    assert!(until(&mut app, Duration::from_secs(10), |a| shows(a, "again-3")), "{:?}", app.screen().texts());
+}
+
+#[test]
+fn f6_moves_between_document_and_agent_and_context_is_pasted() {
+    let mut app = start();
+    app.press_key("ctrl+`").unwrap();
+    app.settle();
+    app.type_text("id:agent-terminal-1", "").unwrap();
+    app.press_key("f6").unwrap();
+    app.settle();
+    app.press_key("ctrl+end").unwrap();
+    app.settle();
+    // The shell's reference: the file and the paragraph's lines, typed
+    // into its prompt as a paste and not run.
+    app.press_key("ctrl+alt+r").unwrap();
+    assert!(until(&mut app, Duration::from_secs(10), |a| shows(a, "note.md:12-12")), "{:?}", app.screen().texts());
+    assert!(shows(&app, "Sent a reference to lines 12-12 to Shell"), "{:?}", app.screen().texts());
+    // Sending moved the focus to the agent; F6 brings it back.
+    app.press_key("f6").unwrap();
+    app.settle();
+    app.press_key("ctrl+alt+s").unwrap();
+    assert!(until(&mut app, Duration::from_secs(10), |a| shows(a, "From note.md, lines 12-12")), "{:?}", app.screen().texts());
 }

@@ -74,10 +74,14 @@ pub const COMMANDS: &[Spec] = &[
     global("view::ToggleAgentPanel", "Toggle Agent Panel", "View", &["ctrl+`"]),
     global("view::FocusDocument", "Focus Document", "View", &[]),
     global("view::FocusAgentPanel", "Focus Agent Panel", "View", &[]),
-    global("agent::StartShell", "Start Shell", "Agent", &[]),
-    global("agent::StartClaude", "Start Claude Code", "Agent", &[]),
-    global("agent::StartCodex", "Start Codex", "Agent", &[]),
-    global("agent::StartOpencode", "Start opencode", "Agent", &[]),
+    global("view::CycleFocus", "Focus Next Region", "View", &["f6"]),
+    global("view::CycleFocusBack", "Focus Previous Region", "View", &["shift+f6"]),
+    global("agent::NewTab", "New Agent Tab…", "Agent", &["ctrl+shift+`"]),
+    global("agent::CloseTab", "Close Agent Tab", "Agent", &[]),
+    global("agent::NextTab", "Next Agent Tab", "Agent", &["ctrl+pagedown"]),
+    global("agent::PreviousTab", "Previous Agent Tab", "Agent", &["ctrl+pageup"]),
+    document("agent::SendReference", "Send Reference to Agent", "Agent", &["mod+alt+r"]),
+    document("agent::SendSelection", "Send Selection to Agent", "Agent", &["mod+alt+s"]),
 ];
 
 pub fn spec(id: &str) -> Option<&'static Spec> {

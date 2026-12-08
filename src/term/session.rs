@@ -3,18 +3,24 @@
 //! The program starts once the view knows its size (its first `Resize`).
 //! Its output is read on nsh's blocking threads, one chunk at a time, and
 //! written to the view on the engine thread; typed input is written to
-//! the pseudo-terminal as it comes.
+//! the pseudo-terminal as it comes. When the program ends, Enter starts it
+//! again.
 
 use std::{
+    cell::{Cell, RefCell},
     fs::File,
     io::{Read, Write},
     process::Child,
+    rc::Rc,
 };
 
-use nsh_base::{Terminal, TerminalApi, terminal};
+use nsh_base::{Terminal, TerminalApi, TerminalEmulatorFactory, TerminalSize, terminal};
 use nsh_core::{element::ComponentRef, prelude::*};
 
-use super::pty::{self, PtyCommand, PtyMaster, PtySize};
+use super::{
+    emulator::{AgentEmulator, Palette, Shared},
+    pty::{self, PtyCommand, PtyMaster, PtySize},
+};
 
 /// The largest chunk of output read at once.
 const CHUNK: usize = 64 * 1024;
@@ -22,85 +28,158 @@ const CHUNK: usize = 64 * 1024;
 struct Live {
     master: PtyMaster,
     writer: File,
+    pid: u32,
 }
 
-/// A terminal running `command`. `on_exit` hears the program's exit code
-/// (`None` when a signal ended it).
-pub fn terminal_session(
-    command: PtyCommand,
-    terminal_ref: ComponentRef<Terminal>,
-    on_exit: impl Fn(Option<i32>) + 'static,
-) -> impl IntoElement {
-    let live = stored(None::<Live>);
-    let on_exit = std::rc::Rc::new(on_exit);
-    let read_ref = terminal_ref.clone();
-    terminal()
-        .component_ref(&terminal_ref)
-        .test_id("agent-terminal")
-        .flex_1()
-        .on_resize(move |event: &nsh_base::TerminalEvent| {
-            let nsh_base::TerminalEvent::Resize(cols, rows) = *event else { return };
-            let size = PtySize {
-                cols: cols.clamp(1, u16::MAX as u32) as u16,
-                rows: rows.clamp(1, u16::MAX as u32) as u16,
-            };
-            let resized = live.with(|live| live.as_ref().map(|l| l.master.resize(size)));
-            match resized {
-                Some(Err(e)) => log::warn!("terminal resize: {e}"),
-                Some(Ok(())) => {}
-                None => start(&command, size, live, read_ref.clone(), on_exit.clone()),
-            }
-        })
-        .on_data(move |data: &SharedString| {
-            let failed = live.with(|live| {
-                live.as_mut()
-                    .map(|l| l.writer.write_all(data.as_bytes()))
-                    .and_then(Result::err)
-            });
-            if let Some(e) = failed {
-                log::warn!("terminal input: {e}");
-            }
-        })
+/// Where a session's program is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    Starting,
+    Running,
+    /// Ended, with its exit code (`None`: a signal ended it).
+    Exited(Option<i32>),
 }
 
-fn start(
-    command: &PtyCommand,
-    size: PtySize,
-    live: Stored<Option<Live>>,
-    terminal_ref: ComponentRef<Terminal>,
-    on_exit: std::rc::Rc<dyn Fn(Option<i32>)>,
-) {
-    let output = move |bytes: &[u8]| {
-        if let Some(api) = terminal_ref.api::<TerminalApi>() {
+/// A running (or ended) program and its view. Clones share it.
+#[derive(Clone)]
+pub struct Session {
+    command: Rc<PtyCommand>,
+    live: Rc<RefCell<Option<Live>>>,
+    size: Rc<Cell<Option<PtySize>>>,
+    pub terminal: ComponentRef<Terminal>,
+    pub shared: Shared,
+    pub state: Signal<State>,
+}
+
+impl Session {
+    pub fn new(command: PtyCommand) -> Session {
+        Session {
+            command: Rc::new(command),
+            live: Rc::new(RefCell::new(None)),
+            size: Rc::new(Cell::new(None)),
+            terminal: component_ref::<Terminal>(),
+            shared: Shared::default(),
+            state: signal(State::Starting),
+        }
+    }
+
+    /// Writes `bytes` to the program, as if typed.
+    pub fn write(&self, bytes: &[u8]) {
+        let failed = self.live.borrow_mut().as_mut().and_then(|l| l.writer.write_all(bytes).err());
+        if let Some(e) = failed {
+            log::warn!("terminal input: {e}");
+        }
+    }
+
+    /// Writes `text` as a paste: wrapped in bracketed-paste markers when
+    /// the program asked for them, so it is taken as text, not keys.
+    pub fn paste(&self, text: &str) {
+        if self.shared.bracketed_paste.get() {
+            let text = text.replace("\x1b[201~", "");
+            self.write(format!("\x1b[200~{text}\x1b[201~").as_bytes());
+        } else {
+            self.write(text.replace('\n', "\r").as_bytes());
+        }
+    }
+
+    pub fn focus(&self) {
+        if let Some(api) = self.terminal.api::<TerminalApi>() {
+            api.focus();
+        }
+    }
+
+    /// Ends the program as closing its terminal would: a hangup.
+    pub fn close(&self) {
+        if let Some(live) = self.live.borrow_mut().take() {
+            pty::hang_up(live.pid);
+        }
+    }
+
+    fn output(&self, bytes: &[u8]) {
+        if let Some(api) = self.terminal.api::<TerminalApi>() {
             api.write_bytes(bytes);
         }
-    };
-    let spawned = pty::spawn(command, size).and_then(|(master, child)| {
-        let reader = master.reader()?;
-        let writer = master.writer()?;
-        Ok((master, child, reader, writer))
-    });
-    let (master, child, reader, writer) = match spawned {
-        Ok(parts) => parts,
-        Err(e) => {
-            output(format!("\r\ncould not start {:?}: {e}\r\n", command.program).as_bytes());
+    }
+
+    fn start(&self) {
+        let Some(size) = self.size.get() else { return };
+        let spawned = pty::spawn(&self.command, size).and_then(|(master, child)| {
+            let reader = master.reader()?;
+            let writer = master.writer()?;
+            Ok((master, child, reader, writer))
+        });
+        let (master, child, reader, writer) = match spawned {
+            Ok(parts) => parts,
+            Err(e) => {
+                self.output(format!("\r\ncould not start {:?}: {e}\r\n", self.command.program).as_bytes());
+                self.state.set(State::Exited(None));
+                return;
+            }
+        };
+        let pid = child.id();
+        *self.live.borrow_mut() = Some(Live { master, writer, pid });
+        self.state.set(State::Running);
+        let session = self.clone();
+        spawn(async move {
+            pump(reader, &|bytes| session.output(bytes)).await;
+            // The program's side is closed: let the pseudo-terminal go,
+            // then collect the exit status.
+            session.live.borrow_mut().take();
+            let code = wait(child).await;
+            let note = match code {
+                Some(code) => format!("\r\n[exited with code {code}; press Enter to start again]\r\n"),
+                None => "\r\n[ended; press Enter to start again]\r\n".to_owned(),
+            };
+            session.output(note.as_bytes());
+            session.state.set(State::Exited(code));
+        });
+    }
+
+    fn resized(&self, cols: u32, rows: u32) {
+        // A view with no room yet reports a sliver: programs would redraw
+        // for it, so it waits for a real size.
+        if cols < 2 || rows < 2 {
             return;
         }
-    };
-    live.replace(Some(Live { master, writer }));
-    spawn(async move {
-        pump(reader, &output).await;
-        // The program's side is closed: let the pseudo-terminal go, then
-        // collect the exit status.
-        live.replace(None);
-        let code = wait(child).await;
-        let note = match code {
-            Some(code) => format!("\r\n[exited with code {code}]\r\n"),
-            None => "\r\n[ended by a signal]\r\n".to_owned(),
-        };
-        output(note.as_bytes());
-        on_exit(code);
-    });
+        let size = PtySize { cols: cols.min(u16::MAX as u32) as u16, rows: rows.min(u16::MAX as u32) as u16 };
+        self.size.set(Some(size));
+        let resized = self.live.borrow().as_ref().map(|l| l.master.resize(size));
+        match resized {
+            Some(Err(e)) => log::warn!("terminal resize: {e}"),
+            Some(Ok(())) => {}
+            None if self.state.get_untracked() == State::Starting => self.start(),
+            None => {}
+        }
+    }
+
+    fn typed(&self, data: &str) {
+        if self.live.borrow().is_some() {
+            self.write(data.as_bytes());
+        } else if matches!(self.state.get_untracked(), State::Exited(_)) && data.contains('\r') {
+            self.output(b"\x1bc");
+            self.start();
+        }
+    }
+
+    /// The view, with the emulator agents need. `palette` is what color
+    /// queries get.
+    pub fn view(&self, palette: Palette, test_id: String) -> impl IntoElement {
+        let shared = self.shared.clone();
+        provide_context(TerminalEmulatorFactory::new(move |size: TerminalSize, scrollback| {
+            Box::new(AgentEmulator::new(size, scrollback, palette, shared.clone()))
+        }));
+        let (on_resize, on_data) = (self.clone(), self.clone());
+        terminal()
+            .component_ref(&self.terminal)
+            .test_id(&test_id)
+            .flex_1()
+            .on_resize(move |event: &nsh_base::TerminalEvent| {
+                if let nsh_base::TerminalEvent::Resize(cols, rows) = *event {
+                    on_resize.resized(cols, rows);
+                }
+            })
+            .on_data(move |data: &SharedString| on_data.typed(data))
+    }
 }
 
 /// Copies the program's output to the view until its side closes. A chunk

@@ -5,7 +5,7 @@
 use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
 
 use nsh_base::{
-    CommandItem, EditorApi, Terminal, TerminalApi, command, dialog, editor, h_resizable, resizable_panel,
+    CommandItem, EditorApi, command, dialog, editor, h_resizable, resizable_panel,
     rich_editor::view::{RichEditorChange, rich_editor}, theme, title_bar,
 };
 use nsh_core::{
@@ -17,11 +17,11 @@ use nsh_core::{
 use serde_json::{Value, json};
 
 use crate::{
+    agent::{panel::Panel, profiles},
     commands::{self, Binding, COMMANDS, Region},
     doc::{DiskChange, Document, disk::Stamp},
     markdown,
     settings::{self, Draft, Recent},
-    term::{pty::PtyCommand, session::terminal_session},
     ui,
 };
 
@@ -30,20 +30,15 @@ const AUTOSAVE_DELAY: Duration = Duration::from_secs(1);
 /// How often the file is looked at for changes by other programs.
 const WATCH_PERIOD: Duration = Duration::from_millis(400);
 
-fn shell_program() -> String {
-    std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_owned())
+/// The folder `path`'s programs start in.
+fn folder_of(path: Option<PathBuf>) -> Option<PathBuf> {
+    path.and_then(|p| std::path::absolute(p).ok()).and_then(|p| p.parent().map(PathBuf::from))
 }
 
-/// The command an agent id starts, in `cwd`.
-fn agent_command(program: &str, cwd: Option<&PathBuf>) -> PtyCommand {
-    let mut command = PtyCommand::new(program)
-        .env("TERM", "xterm-256color")
-        .env("COLORTERM", "truecolor")
-        .env("MARKNEXT", "1");
-    if let Some(cwd) = cwd {
-        command = command.cwd(cwd);
-    }
-    command
+/// A fence for `text` that no line of it closes.
+fn fence_for(text: &str) -> String {
+    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    "`".repeat(longest.max(2) + 1)
 }
 
 fn markdown_filter() -> FileFilter {
@@ -55,6 +50,7 @@ fn markdown_filter() -> FileFilter {
 enum PaletteMode {
     Commands,
     Recent,
+    Agents,
 }
 
 /// What the window's handlers share. Signals are copies of handles; the
@@ -68,8 +64,8 @@ struct Ctx {
     source_mode: Signal<bool>,
     palette: Signal<Option<PaletteMode>>,
     panel_shown: Signal<bool>,
-    agent: Signal<String>,
-    terminal_ref: ComponentRef<Terminal>,
+    panel: Panel,
+    document_focused: Signal<bool>,
     source_ref: ComponentRef<nsh_base::Editor>,
     recent: Rc<RefCell<Recent>>,
     draft: Draft,
@@ -96,10 +92,80 @@ impl Ctx {
         }
     }
 
+    /// Shows the agent panel and focuses its tab, starting the first
+    /// profile when it has none.
     fn focus_terminal(&self) {
-        if let Some(api) = self.terminal_ref.api::<TerminalApi>() {
-            api.focus();
+        self.panel_shown.set(true);
+        if self.panel.is_empty()
+            && let Some(first) = self.panel.profiles.first().cloned()
+        {
+            self.panel.open(&first);
         }
+        let panel = self.panel.clone();
+        // A panel just shown lays its terminal out in the next frame.
+        set_timeout(Duration::ZERO, move || panel.focus());
+    }
+
+    fn cycle_focus(&self) {
+        if self.document_focused.get_untracked() {
+            self.focus_terminal();
+        } else {
+            self.focus_document();
+        }
+    }
+
+    /// The document's file as the agent's folder sees it, and its full path.
+    fn file_names(&self) -> Option<(String, String)> {
+        let path = std::path::absolute(self.document.path()?).ok()?;
+        let cwd = self.panel.cwd.borrow().clone();
+        let relative = cwd.as_ref().and_then(|c| path.strip_prefix(c).ok()).map(|p| p.display().to_string());
+        let full = path.display().to_string();
+        Some((relative.unwrap_or_else(|| full.clone()), full))
+    }
+
+    /// Pastes what `make` gives for the document's excerpt into the
+    /// shown agent tab.
+    fn send(&self, reference: bool) {
+        self.sync_source();
+        let Some((session, profile)) = self.panel.active() else {
+            self.say("No agent is running: start one first (New Agent Tab)");
+            self.palette.set(Some(PaletteMode::Agents));
+            return;
+        };
+        if self.source_mode.get_untracked() {
+            self.say("Sending works from the rich text view");
+            return;
+        }
+        // Line numbers are the file's: write it first.
+        if self.document.path().is_some() && self.document.is_dirty() {
+            if let Err(e) = self.document.save() {
+                self.say(e);
+                return;
+            }
+            self.refresh();
+        }
+        let Some(excerpt) = self.document.excerpt() else { return };
+        let names = self.file_names();
+        let text = match (&names, reference) {
+            (Some((file, path)), true) => profile.reference_to(file, path, excerpt.start, excerpt.end),
+            (None, true) => {
+                self.say("The untitled document has no file to refer to: Send Selection instead");
+                return;
+            }
+            (_, false) => {
+                let fence = fence_for(&excerpt.text);
+                let from = match &names {
+                    Some((file, _)) => format!("From {file}, lines {}-{}:\n", excerpt.start, excerpt.end),
+                    None => String::new(),
+                };
+                format!("{from}{fence}markdown\n{}\n{fence}\n", excerpt.text)
+            }
+        };
+        session.paste(&text);
+        self.panel_shown.set(true);
+        let what = if reference { "a reference to lines" } else { "lines" };
+        self.say(format!("Sent {what} {}-{} to {}", excerpt.start, excerpt.end, profile.name));
+        self.focus_terminal();
     }
 
     /// Takes the source editor's text into the document.
@@ -140,6 +206,9 @@ impl Ctx {
                     match ctx.document.save_to(path.clone()) {
                         Ok(path) => {
                             ctx.draft.clear();
+                            if ctx.panel.cwd.borrow().is_none() {
+                                *ctx.panel.cwd.borrow_mut() = folder_of(Some(path.clone()));
+                            }
                             ctx.recent.borrow_mut().add(&path);
                             ctx.say(format!("Saved {}", path.display()));
                         }
@@ -180,6 +249,7 @@ impl Ctx {
         self.source_mode.set(false);
         match self.document.load(path.clone()) {
             Ok(()) => {
+                *self.panel.cwd.borrow_mut() = folder_of(Some(path.clone()));
                 self.recent.borrow_mut().add(&path);
                 self.say(format!("Opened {}", path.display()));
             }
@@ -283,10 +353,13 @@ impl Ctx {
             self.open_path(PathBuf::from(path));
             return;
         }
-        let start = |program: String| {
-            self.agent.set(program);
-            self.panel_shown.set(true);
-        };
+        if let Some(name) = id.strip_prefix("agent:new:") {
+            if let Some(profile) = self.panel.profile(name).cloned() {
+                self.panel.open(&profile);
+                self.focus_terminal();
+            }
+            return;
+        }
         match id {
             "palette::Toggle" => {
                 let open = self.palette.get_untracked().is_some();
@@ -318,23 +391,29 @@ impl Ctx {
             "edit::HorizontalRule" => self.format("setHorizontalRule", Value::Null),
             "view::ToggleSourceMode" => self.toggle_source_mode(),
             "view::ToggleAgentPanel" => {
-                let shown = !self.panel_shown.get_untracked();
-                self.panel_shown.set(shown);
-                if shown {
-                    self.focus_terminal();
-                } else {
+                if self.panel_shown.get_untracked() {
+                    self.panel_shown.set(false);
                     self.focus_document();
+                } else {
+                    self.focus_terminal();
                 }
             }
             "view::FocusDocument" => self.focus_document(),
-            "view::FocusAgentPanel" => {
-                self.panel_shown.set(true);
-                self.focus_terminal();
+            "view::FocusAgentPanel" => self.focus_terminal(),
+            "view::CycleFocus" | "view::CycleFocusBack" => self.cycle_focus(),
+            "agent::NewTab" => self.palette.set(Some(PaletteMode::Agents)),
+            "agent::CloseTab" => {
+                if self.panel.close_active() && !self.panel.is_empty() {
+                    self.panel.focus();
+                } else {
+                    self.panel_shown.set(false);
+                    self.focus_document();
+                }
             }
-            "agent::StartShell" => start(shell_program()),
-            "agent::StartClaude" => start("claude".into()),
-            "agent::StartCodex" => start("codex".into()),
-            "agent::StartOpencode" => start("opencode".into()),
+            "agent::NextTab" => self.panel.cycle(1),
+            "agent::PreviousTab" => self.panel.cycle(-1),
+            "agent::SendReference" => self.send(true),
+            "agent::SendSelection" => self.send(false),
             _ => match id.strip_prefix("edit::Heading").and_then(|n| n.parse::<u64>().ok()) {
                 Some(level) => self.format("toggleHeading", json!({ "level": level })),
                 None => log::warn!("unknown command {id}"),
@@ -377,7 +456,11 @@ pub fn shell() -> impl IntoElement {
             log::error!("restoring the draft: {e}");
         }
     }
-    let cwd = document.path().and_then(|p| p.canonicalize().ok()).and_then(|p| p.parent().map(PathBuf::from));
+    let cwd = folder_of(document.path()).or_else(|| std::env::current_dir().ok());
+    let (settings_value, settings_problem) = settings::load_settings();
+    let (profiles, profile_problems) = profiles::load(settings_value.as_ref());
+    let panel = Panel::new(profiles);
+    *panel.cwd.borrow_mut() = cwd;
     let mut recent = Recent::load(data_dir().map(|d| d.join("recent.json")));
     if let Some(path) = document.path() {
         recent.add(&path);
@@ -392,8 +475,8 @@ pub fn shell() -> impl IntoElement {
         source_mode: signal(false),
         palette: signal(None),
         panel_shown: signal(false),
-        agent: signal(shell_program()),
-        terminal_ref: component_ref::<Terminal>(),
+        panel,
+        document_focused: signal(false),
         source_ref: component_ref::<nsh_base::Editor>(),
         recent: Rc::new(RefCell::new(recent)),
         draft,
@@ -404,6 +487,7 @@ pub fn shell() -> impl IntoElement {
         Some(path) => commands::load_keymap(&path),
         None => commands::keymap(None),
     };
+    let problems: Vec<String> = problems.into_iter().chain(settings_problem).chain(profile_problems).collect();
     for problem in &problems {
         log::warn!("{problem}");
     }
@@ -421,7 +505,7 @@ pub fn shell() -> impl IntoElement {
     // A focused editor claims every keystroke, so the document's keys come
     // over it; they are bound only while it has the focus, which leaves
     // them to the program when a terminal has it.
-    let document_focused = signal(false);
+    let document_focused = ctx.document_focused;
     let document_keys = {
         let ctx = ctx.clone();
         let bindings = bindings.clone();
@@ -473,25 +557,20 @@ pub fn shell() -> impl IntoElement {
         view().flex_1().child(dynamic(move || if source_mode.get() { untracked(&source) } else { untracked(&rich) }))
     };
 
-    let panel = {
-        let ctx = ctx.clone();
-        move || {
-            let terminal_ref = ctx.terminal_ref.clone();
-            let cwd = cwd.clone();
-            let agent = ctx.agent;
-            view().flex_1().child(dynamic(move || {
-                let program = agent.get();
-                let command = agent_command(&program, cwd.as_ref());
-                untracked(|| {
-                    terminal_session(command, terminal_ref.clone(), move |code| {
-                        log::info!("agent exited: {code:?}");
-                    })
-                    .into_element()
-                })
-            }))
+    let panel = ctx.panel.clone();
+
+    // The profiles whose programs are installed, as palette items.
+    let agent_items = {
+        let profiles = ctx.panel.profiles.clone();
+        move |prefix: &'static str, group: &'static str| {
+            profiles
+                .iter()
+                .filter(|p| p.available())
+                .map(move |p| CommandItem::new(format!("agent:new:{}", p.name), format!("{prefix}{}", p.name)).group(group))
+                .collect::<Vec<_>>()
+                .into_iter()
         }
     };
-
     let palette = {
         let ctx = ctx.clone();
         move || {
@@ -506,7 +585,9 @@ pub fn shell() -> impl IntoElement {
                             None => item,
                         }
                     })
+                    .chain(agent_items("Start ", "Agent"))
                     .collect(),
+                PaletteMode::Agents => agent_items("", "Start in a new tab").collect(),
                 PaletteMode::Recent => ctx
                     .recent
                     .borrow()
@@ -522,6 +603,7 @@ pub fn shell() -> impl IntoElement {
             let placeholder = match mode {
                 PaletteMode::Commands => "Type a command",
                 PaletteMode::Recent => "Open a recent file",
+                PaletteMode::Agents => "Start an agent",
             };
             let close = ctx.palette;
             let on_select = ctx.clone();
@@ -590,7 +672,7 @@ pub fn shell() -> impl IntoElement {
                 .child(resizable_panel().child(
                     view().flex_1().items_center().child(view().flex_1().w_full().max_w(px(ui::COLUMN_WIDTH)).px_8().child(document_view)),
                 ))
-                .child(resizable_panel().size(px(460.0)).min_size(px(240.0)).visible(ctx.panel_shown).child(panel())),
+                .child(resizable_panel().size(px(460.0)).min_size(px(240.0)).visible(ctx.panel_shown).child(panel.view())),
         )
         .child(
             text(ctx.status)

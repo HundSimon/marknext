@@ -18,6 +18,20 @@ pub fn keymap_path() -> Option<PathBuf> {
     config_dir().map(|d| d.join("keymap.json"))
 }
 
+/// `settings.json` from the config folder: `None` when there is none, and
+/// what was wrong with it.
+pub fn load_settings() -> (Option<Value>, Option<String>) {
+    let Some(path) = config_dir().map(|d| d.join("settings.json")) else { return (None, None) };
+    match std::fs::read_to_string(&path) {
+        Ok(text) => match serde_json::from_str(&text) {
+            Ok(value) => (Some(value), None),
+            Err(e) => (None, Some(format!("settings.json: {e}"))),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (None, None),
+        Err(e) => (None, Some(format!("{}: {e}", path.display()))),
+    }
+}
+
 const RECENT_LIMIT: usize = 20;
 
 /// Recently opened files, newest first, kept in `file`.

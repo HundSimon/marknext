@@ -1,0 +1,228 @@
+//! The agent panel: a tab per running program, each a terminal.
+//!
+//! Every tab's terminal stays mounted while another is shown (they share
+//! one grid cell; the active one is on top), so switching keeps each
+//! program's screen and scrollback and every program keeps its size.
+
+use std::{
+    cell::{Cell, RefCell},
+    path::PathBuf,
+    rc::Rc,
+};
+
+use nsh_base::theme;
+use nsh_core::prelude::*;
+
+use super::profiles::Profile;
+use crate::term::{
+    emulator::Palette,
+    pty::PtyCommand,
+    session::{Session, State},
+};
+
+/// What the tab bar shows of a tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Item {
+    id: u64,
+    name: String,
+}
+
+struct Tab {
+    id: u64,
+    profile: Profile,
+    session: Session,
+}
+
+/// The panel. Clones share it.
+#[derive(Clone)]
+pub struct Panel {
+    pub profiles: Rc<Vec<Profile>>,
+    tabs: Rc<RefCell<Vec<Tab>>>,
+    items: Signal<Vec<Item>>,
+    active: Signal<Option<u64>>,
+    next_id: Rc<Cell<u64>>,
+    /// The window's owner: a tab opened from the palette outlives it.
+    owner: Owner,
+    /// Where programs start: the document's folder.
+    pub cwd: Rc<RefCell<Option<PathBuf>>>,
+}
+
+fn rgb(color: nsh_core::color::Hsla) -> [u8; 3] {
+    let c = color.to_rgb();
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    [byte(c.r), byte(c.g), byte(c.b)]
+}
+
+/// The colors programs are told the terminal has.
+fn palette() -> Palette {
+    let theme = theme();
+    let pick = |c: nsh_core::element::AdaptiveColor| if dark() { c.dark } else { c.light };
+    Palette {
+        foreground: rgb(pick(theme.foreground)),
+        background: rgb(pick(theme.background)),
+        cursor: rgb(pick(theme.foreground)),
+    }
+}
+
+impl Panel {
+    pub fn new(profiles: Vec<Profile>) -> Panel {
+        Panel {
+            profiles: Rc::new(profiles),
+            tabs: Rc::new(RefCell::new(Vec::new())),
+            items: signal(Vec::new()),
+            active: signal(None),
+            next_id: Rc::new(Cell::new(1)),
+            owner: Owner::current(),
+            cwd: Rc::new(RefCell::new(None)),
+        }
+    }
+
+    fn command(&self, profile: &Profile) -> PtyCommand {
+        let mut command = PtyCommand::new(&profile.command[0])
+            .env("TERM", "xterm-256color")
+            .env("COLORTERM", "truecolor")
+            .env("MARKNEXT", "1");
+        for arg in &profile.command[1..] {
+            command = command.arg(arg);
+        }
+        if let Some(cwd) = self.cwd.borrow().as_ref() {
+            command = command.cwd(cwd);
+        }
+        command
+    }
+
+    /// Starts `profile` in a new tab and shows it.
+    pub fn open(&self, profile: &Profile) {
+        let id = self.next_id.get();
+        self.next_id.set(id + 1);
+        let command = self.command(profile);
+        let session = self.owner.run(|| Session::new(command));
+        self.tabs.borrow_mut().push(Tab { id, profile: profile.clone(), session });
+        self.items.update(|items| items.push(Item { id, name: profile.name.clone() }));
+        self.active.set(Some(id));
+    }
+
+    pub fn profile(&self, name: &str) -> Option<&Profile> {
+        self.profiles.iter().find(|p| p.name == name)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tabs.borrow().is_empty()
+    }
+
+    /// The shown tab's session and profile.
+    pub fn active(&self) -> Option<(Session, Profile)> {
+        let id = self.active.get_untracked()?;
+        self.tabs.borrow().iter().find(|t| t.id == id).map(|t| (t.session.clone(), t.profile.clone()))
+    }
+
+    pub fn focus(&self) {
+        if let Some((session, _)) = self.active() {
+            session.focus();
+        }
+    }
+
+    /// Shows the tab `step` places after the shown one (wrapping).
+    pub fn cycle(&self, step: isize) {
+        let tabs = self.tabs.borrow();
+        if tabs.is_empty() {
+            return;
+        }
+        let at = self.active.get_untracked().and_then(|id| tabs.iter().position(|t| t.id == id)).unwrap_or(0);
+        let next = (at as isize + step).rem_euclid(tabs.len() as isize) as usize;
+        self.active.set(Some(tabs[next].id));
+        let session = tabs[next].session.clone();
+        drop(tabs);
+        session.focus();
+    }
+
+    /// Ends the shown tab's program and closes the tab; false when there
+    /// was none.
+    pub fn close_active(&self) -> bool {
+        let Some(id) = self.active.get_untracked() else { return false };
+        let mut tabs = self.tabs.borrow_mut();
+        let Some(at) = tabs.iter().position(|t| t.id == id) else { return false };
+        let tab = tabs.remove(at);
+        tab.session.close();
+        let next = tabs.get(at).or_else(|| tabs.last()).map(|t| t.id);
+        drop(tabs);
+        self.items.update(|items| items.retain(|i| i.id != id));
+        self.active.set(next);
+        true
+    }
+
+    fn session(&self, id: u64) -> Option<Session> {
+        self.tabs.borrow().iter().find(|t| t.id == id).map(|t| t.session.clone())
+    }
+
+    pub fn view(&self) -> impl IntoElement {
+        let active = self.active;
+        let tab_bar = {
+            let panel = self.clone();
+            each(
+                self.items,
+                |item: &Item| item.id,
+                move |item, _| {
+                    let id = item.get_untracked().id;
+                    let state = panel.session(id).map(|s| s.state);
+                    let label = move || {
+                        let item = item.get();
+                        match state.map(|s| s.get()) {
+                            Some(State::Exited(_)) => format!("{} (ended)", item.name),
+                            _ => item.name,
+                        }
+                    };
+                    let shown = move || active.get() == Some(id);
+                    let panel = panel.clone();
+                    view()
+                        .px_3()
+                        .h(px(28.0))
+                        .justify_center()
+                        .border_b(move || if shown() { px(2.0) } else { px(0.0) })
+                        .border_color(move || theme().primary)
+                        .on_press(move |_: &PressEvent| {
+                            panel.active.set(Some(id));
+                            panel.focus();
+                        })
+                        .child(text(label).text_xs().text_color(move || if shown() { theme().foreground } else { theme().muted_foreground }))
+                }
+            )
+        };
+        let terminals = {
+            let panel = self.clone();
+            each(
+                self.items,
+                |item: &Item| item.id,
+                move |item, _| {
+                    let id = item.get_untracked().id;
+                    let shown = move || active.get() == Some(id);
+                    let content = match panel.session(id) {
+                        Some(session) => session.view(palette(), format!("agent-terminal-{id}")).into_element(),
+                        None => view().into_element(),
+                    };
+                    view()
+                        .col_start(1)
+                        .row_start(1)
+                        .min_h(px(0.0))
+                        .min_w(px(0.0))
+                        .z_index(move || if shown() { 1 } else { 0 })
+                        .opacity(move || if shown() { 1.0_f32 } else { 0.0_f32 })
+                        .child(content)
+                }
+            )
+        };
+        view()
+            .flex_1()
+            .border_l_1()
+            .border_color(move || theme().border)
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .border_b_1()
+                    .border_color(move || theme().border)
+                    .child(tab_bar),
+            )
+            .child(view().flex_1().grid().grid_cols(1).grid_rows(1).p_1().child(terminals))
+    }
+}

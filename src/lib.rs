@@ -1,6 +1,7 @@
 //! Marknext: a minimal WYSIWYG Markdown editor with CLI agents beside the
 //! document. `docs/PLAN.md` has the design.
 
+pub mod agent;
 pub mod commands;
 pub mod doc;
 pub mod logger;

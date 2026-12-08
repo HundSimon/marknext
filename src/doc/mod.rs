@@ -42,6 +42,18 @@ pub struct Document {
     inner: Arc<Mutex<Inner>>,
 }
 
+/// A part of the document, for an agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Excerpt {
+    /// The lines (from 1, inclusive) of the blocks it touches, in the
+    /// document's Markdown.
+    pub start: usize,
+    pub end: usize,
+    /// The selected text, or the block at the cursor when nothing is
+    /// selected, as Markdown.
+    pub text: String,
+}
+
 /// What the file on disk did since the last look.
 #[derive(Debug, PartialEq, Eq)]
 pub enum DiskChange {
@@ -134,6 +146,32 @@ impl Document {
     pub fn markdown(&self) -> String {
         let doc = self.session.state().doc().clone();
         markdown::serialize(&doc, &self.lock().source).0
+    }
+
+    /// The selection (or the block at the cursor) and its lines in the
+    /// Markdown a save writes.
+    pub fn excerpt(&self) -> Option<Excerpt> {
+        let state = self.session.state();
+        let doc = state.doc().clone();
+        let selection = state.selection();
+        let (text, source) = markdown::serialize(&doc, &self.lock().source);
+        let lines = source.lines();
+        let count = doc.child_count();
+        let first = selection.resolved_from().index(0).min(count.checked_sub(1)?);
+        let last = selection.resolved_to().index(0).min(count - 1);
+        let line_of = |i: usize| {
+            let node = doc.child(i);
+            lines.iter().find(|(n, _, _)| n == node).map(|&(_, start, end)| (start, end))
+        };
+        // Empty paragraphs are not written: take the nearest written block.
+        let start = (first..=last).find_map(line_of).map(|l| l.0)?;
+        let end = (first..=last).rev().find_map(line_of).map(|l| l.1)?;
+        let text = if selection.empty() {
+            text.lines().skip(start - 1).take(end + 1 - start).collect::<Vec<_>>().join("\n")
+        } else {
+            doc.text_between(selection.from(), selection.to(), Some("\n"), None)
+        };
+        Some(Excerpt { start, end, text })
     }
 
     /// Writes the document to its file.
