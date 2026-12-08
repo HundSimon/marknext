@@ -12,7 +12,6 @@ pub mod search;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 /// The extensions of the files the workspace lists.
@@ -37,7 +36,7 @@ pub fn root_for(file: &Path) -> Option<PathBuf> {
     let folder = file.parent()?.to_path_buf();
     let repository = folder.ancestors().find(|dir| dir.join(".git").exists()).map(Path::to_path_buf);
     // A file in the home folder's dotfiles repository is not a project.
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = crate::platform::home();
     Some(repository.filter(|r| Some(r) != home.as_ref()).unwrap_or(folder))
 }
 
@@ -58,7 +57,7 @@ fn git_files(root: &Path) -> Option<Vec<PathBuf>> {
     if !root.ancestors().any(|dir| dir.join(".git").exists()) {
         return None;
     }
-    let output = Command::new("git")
+    let output = crate::platform::command("git")
         .args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
         .current_dir(root)
         .output()

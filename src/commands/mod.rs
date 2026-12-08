@@ -122,6 +122,16 @@ pub const COMMANDS: &[Spec] = &[
     document("agent::SendSelection", "Send Selection to Agent", "Agent", &["mod+alt+s"]),
 ];
 
+/// Keys that differ on macOS: Cmd+H hides the app there, and
+/// Cmd+Shift+` moves between its windows.
+const MACOS_KEYS: &[(&str, &[&str])] = &[("find::Replace", &["mod+alt+f"]), ("edit::InlineCode", &["mod+e"])];
+
+/// The keys `spec` has by default, on macOS when `macos`.
+pub fn default_keys(spec: &Spec, macos: bool) -> &'static [&'static str] {
+    let mac = macos.then(|| MACOS_KEYS.iter().find(|(id, _)| *id == spec.id)).flatten();
+    mac.map_or(spec.keys, |(_, keys)| keys)
+}
+
 pub fn spec(id: &str) -> Option<&'static Spec> {
     COMMANDS.iter().find(|c| c.id == id)
 }
@@ -137,9 +147,13 @@ pub struct Binding {
 /// The default bindings with the user's `keymap.json` text over them.
 /// Problems in the file are returned with the bindings and skipped.
 pub fn keymap(user: Option<&str>) -> (Vec<Binding>, Vec<String>) {
+    keymap_on(user, cfg!(target_os = "macos"))
+}
+
+fn keymap_on(user: Option<&str>, macos: bool) -> (Vec<Binding>, Vec<String>) {
     let mut bindings: Vec<Binding> = COMMANDS
         .iter()
-        .flat_map(|c| c.keys.iter().map(|k| Binding { key: (*k).to_owned(), command: c.id, region: c.region }))
+        .flat_map(|c| default_keys(c, macos).iter().map(|k| Binding { key: (*k).to_owned(), command: c.id, region: c.region }))
         .collect();
     let mut problems = Vec::new();
     let Some(user) = user else { return (bindings, problems) };
@@ -198,6 +212,19 @@ fn normalize_key(key: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn macos_keeps_clear_of_the_systems_keys() {
+        let (mac, _) = keymap_on(None, true);
+        let (other, _) = keymap_on(None, false);
+        assert_eq!(shortcut(&mac, "find::Replace"), Some("mod+alt+f"));
+        assert_eq!(shortcut(&other, "find::Replace"), Some("mod+h"));
+        assert!(mac.iter().all(|b| b.key != "mod+h" && b.key != "mod+shift+`"));
+        for keys in [&mac, &other] {
+            let mut seen = std::collections::HashSet::new();
+            assert!(keys.iter().all(|b| seen.insert((b.key.clone(), b.region as u8))), "a key bound twice");
+        }
+    }
 
     #[test]
     fn defaults_bind_every_listed_key() {

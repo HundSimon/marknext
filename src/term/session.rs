@@ -10,7 +10,6 @@ use std::{
     cell::{Cell, RefCell},
     fs::File,
     io::{Read, Write},
-    process::Child,
     rc::Rc,
 };
 
@@ -19,7 +18,7 @@ use nsh_core::{element::ComponentRef, prelude::*};
 
 use super::{
     emulator::{AgentEmulator, Palette, Shared},
-    pty::{self, PtyCommand, PtyMaster, PtySize},
+    pty::{self, PtyChild, PtyCommand, PtyMaster, PtySize},
 };
 
 /// The largest chunk of output read at once.
@@ -28,7 +27,6 @@ const CHUNK: usize = 64 * 1024;
 struct Live {
     master: PtyMaster,
     writer: File,
-    pid: u32,
 }
 
 /// Where a session's program is.
@@ -91,7 +89,7 @@ impl Session {
     /// Ends the program as closing its terminal would: a hangup.
     pub fn close(&self) {
         if let Some(live) = self.live.borrow_mut().take() {
-            pty::hang_up(live.pid);
+            live.master.hang_up();
         }
     }
 
@@ -116,8 +114,7 @@ impl Session {
                 return;
             }
         };
-        let pid = child.id();
-        *self.live.borrow_mut() = Some(Live { master, writer, pid });
+        *self.live.borrow_mut() = Some(Live { master, writer });
         self.state.set(State::Running);
         let session = self.clone();
         spawn(async move {
@@ -210,9 +207,6 @@ async fn pump(reader: File, output: &impl Fn(&[u8])) {
     }
 }
 
-async fn wait(mut child: Child) -> Option<i32> {
-    match blocking(move || child.wait()).await {
-        Ok(Ok(status)) => status.code(),
-        _ => None,
-    }
+async fn wait(mut child: PtyChild) -> Option<i32> {
+    blocking(move || child.wait()).await.ok().and_then(Result::ok).flatten()
 }

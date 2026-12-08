@@ -6,6 +6,7 @@ pub mod commands;
 pub mod doc;
 pub mod logger;
 pub mod markdown;
+pub mod platform;
 pub mod settings;
 mod shell;
 pub mod startup;

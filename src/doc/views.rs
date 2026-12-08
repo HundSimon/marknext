@@ -40,10 +40,27 @@ pub fn node_views(folder: Folder) -> NodeViews {
 
 /// A `file://` URL of `path`, its bytes outside the unreserved set escaped.
 pub fn file_url(path: &Path) -> String {
+    file_url_of(&path.to_string_lossy(), cfg!(windows))
+}
+
+/// `file_url` of a path's text; `windows` paths have drive letters and
+/// `\` between parts (`C:\notes\a.png` is `file:///C:/notes/a.png`).
+fn file_url_of(path: &str, windows: bool) -> String {
+    let mut path = path.to_owned();
+    if windows {
+        path = path.replace('\\', "/");
+        // A verbatim path (`\\?\C:\…`, as `canonicalize` gives) is a plain one here.
+        if let Some(rest) = path.strip_prefix("//?/") {
+            path = rest.to_owned();
+        }
+        if path.as_bytes().get(1) == Some(&b':') {
+            path.insert(0, '/');
+        }
+    }
     let mut out = String::from("file://");
-    for byte in path.to_string_lossy().bytes() {
+    for byte in path.bytes() {
         match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => out.push(byte as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' | b':' => out.push(byte as char),
             _ => out.push_str(&format!("%{byte:02X}")),
         }
     }
@@ -203,5 +220,7 @@ mod tests {
         assert_eq!(resolve("/tmp/y.png", Some(folder)), "file:///tmp/y.png");
         assert_eq!(resolve("https://e.com/z.png", Some(folder)), "https://e.com/z.png");
         assert_eq!(resolve("x.png", None), "x.png");
+        assert_eq!(file_url_of(r"C:\Users\a b\x.png", true), "file:///C:/Users/a%20b/x.png");
+        assert_eq!(file_url_of(r"\\?\D:\n\y.png", true), "file:///D:/n/y.png");
     }
 }

@@ -28,11 +28,11 @@ fn main() -> impl std::process::Termination {
         platform::AppSource::Rust(platform::Root::of::<nsh_app_marknext::App>()),
         platform::AppOptions {
             title: "Marknext".to_owned(),
-            #[cfg(any(target_os = "linux", target_os = "windows"))]
             app_id: "dev.marknext.Marknext".to_owned(),
             size: (1100, 760),
             // A second `marknext FILE` hands FILE to the running window.
-            #[cfg(target_os = "linux")]
+            // macOS keeps one instance of an app itself.
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
             single_instance: true,
             ..Default::default()
         },

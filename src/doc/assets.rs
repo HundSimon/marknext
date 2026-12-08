@@ -37,7 +37,13 @@ pub fn path_of_url(url: &str) -> Option<PathBuf> {
         out.push(bytes[i]);
         i += 1;
     }
-    Some(PathBuf::from(String::from_utf8(out).ok()?))
+    let path = String::from_utf8(out).ok()?;
+    // `file:///C:/notes/a.png` names `C:/notes/a.png` on Windows.
+    let drive = path.len() > 2 && path.as_bytes()[2] == b':' && path.as_bytes()[1].is_ascii_alphabetic();
+    if cfg!(windows) && drive {
+        return Some(PathBuf::from(&path[1..]));
+    }
+    Some(PathBuf::from(path))
 }
 
 /// A file name that keeps letters, digits, `-`, `_` and `.`, with spaces

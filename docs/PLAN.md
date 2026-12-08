@@ -83,7 +83,8 @@ Our own implementation of `DocFormat` (`crates/nsh-base/src/rich_editor/formats/
 
 - PTY layer, Unix first: `posix_openpt`, `grantpt`, `unlockpt`, `ptsname_r` and `ioctl(TIOCSWINSZ)` from our own
   `extern "C"` block (about ten symbols, per-OS constants). The child starts through `std::process::Command`, with
-  `pre_exec` calling `setsid` and `TIOCSCTTY`. Windows (ConPTY) comes with the cross-platform milestone.
+  `pre_exec` calling `setsid` and `TIOCSCTTY`. On Windows it is a pseudoconsole (ConPTY) with two pipes, declared the
+  same way from `kernel32`.
 - Bridge: a read loop on the blocking pool feeds `TerminalApi::write_bytes`; `TerminalEvent::Data` goes to the PTY;
   `TerminalEvent::Resize` sets the window size. An exited process shows its status and restarts on Enter. Closing the
   tab closes the master, which hangs up the session.

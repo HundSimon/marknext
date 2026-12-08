@@ -1101,7 +1101,7 @@ impl Ctx {
                     let _ = std::fs::create_dir_all(&dir);
                     drop(open_path(dir));
                 }
-                None => self.say("No config folder (HOME is not set)"),
+                None => self.say("No config folder: neither the home folder nor XDG_CONFIG_HOME is set"),
             },
             "edit::Paragraph" => self.format("setParagraph", Value::Null),
             "edit::Bold" => self.format("toggleBold", Value::Null),

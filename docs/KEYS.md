@@ -3,6 +3,9 @@
 `mod` is Ctrl on Linux and Windows and Cmd on macOS. Every command is also in the palette (Ctrl+Shift+P), so a command
 without a key is one search away.
 
+Two keys differ on macOS, where the system already uses Cmd+H (hide the app) and Cmd+Shift+` (switch windows): find
+and replace is Cmd+Alt+F there, and inline code is Cmd+E.
+
 ## Anywhere
 
 These work whether the document or the agent panel has the focus.
@@ -32,14 +35,14 @@ running there, so Ctrl+P, Ctrl+S or Ctrl+O reach the shell or the agent untouche
 | mod+shift+o | Go to a heading |
 | mod+shift+f | Search the folder's Markdown files |
 | mod+f | Find |
-| mod+h | Find and replace |
+| mod+h | Find and replace (Cmd+Alt+F on macOS) |
 | mod+/ | Toggle source mode |
 | mod+0 | Paragraph |
 | mod+1 to mod+6 | Heading 1 to 6 |
 | mod+b | Bold |
 | mod+i | Italic |
 | alt+shift+5 | Strikethrough |
-| mod+shift+` | Inline code |
+| mod+shift+` | Inline code (Cmd+E on macOS) |
 | mod+shift+k | Code block |
 | mod+shift+q | Quote |
 | mod+shift+] | Bullet list |

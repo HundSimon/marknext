@@ -28,7 +28,7 @@ fn profile(name: &str, command: &[&str], reference: &str) -> Profile {
 
 /// The built-in profiles.
 pub fn defaults() -> Vec<Profile> {
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_owned());
+    let shell = crate::platform::default_shell();
     vec![
         profile("Shell", &[&shell], "{file}:{start}-{end}"),
         profile("Claude Code", &["claude"], "@{file}#L{start}-{end} "),
@@ -70,11 +70,7 @@ pub fn load(settings: Option<&Value>) -> (Vec<Profile>, Vec<String>) {
 impl Profile {
     /// Whether its program can be found.
     pub fn available(&self) -> bool {
-        let program = std::path::Path::new(&self.command[0]);
-        if program.components().count() > 1 {
-            return program.is_file();
-        }
-        std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(program).is_file()))
+        crate::platform::which(&self.command[0]).is_some()
     }
 
     /// The reference text for lines `start..=end` of `file`.

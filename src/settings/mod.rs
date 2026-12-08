@@ -5,13 +5,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-/// `$XDG_CONFIG_HOME/marknext`, or `~/.config/marknext`.
+/// `$XDG_CONFIG_HOME/marknext`, else `~/.config/marknext`, or
+/// `%APPDATA%\marknext` on Windows.
 pub fn config_dir() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("marknext"))
+    crate::platform::config_base().map(|base| base.join("marknext"))
 }
 
 pub fn keymap_path() -> Option<PathBuf> {

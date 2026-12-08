@@ -134,7 +134,7 @@ fn run(program: &str) {
             }
         }
     }
-    let _ = child.kill();
+    master.hang_up();
     let _ = child.wait();
     drop(master);
 

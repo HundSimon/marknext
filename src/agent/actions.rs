@@ -21,9 +21,8 @@
 use std::{
     cell::{Cell, RefCell},
     io::{Read, Write},
-    os::unix::process::CommandExt,
     path::PathBuf,
-    process::{Command, Stdio},
+    process::Stdio,
     rc::Rc,
 };
 
@@ -148,11 +147,7 @@ pub fn load(settings: Option<&Value>) -> (Config, Vec<String>) {
 
 impl Runner {
     pub fn available(&self) -> bool {
-        let program = std::path::Path::new(&self.command[0]);
-        if program.components().count() > 1 {
-            return program.is_file();
-        }
-        std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(program).is_file()))
+        crate::platform::which(&self.command[0]).is_some()
     }
 }
 
@@ -255,16 +250,19 @@ impl Run {
             stopped: Rc::new(Cell::new(false)),
         };
         let (args, to_stdin) = arguments(&runner.command, &prompt);
-        let mut command = Command::new(&runner.command[0]);
+        // Found as the agent panel finds it (`claude.cmd` on Windows).
+        let program = crate::platform::which(&runner.command[0]).map_or_else(|| runner.command[0].clone().into(), PathBuf::into_os_string);
+        let mut command = crate::platform::command(program);
         command
             .args(args)
             .stdin(if to_stdin { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .env("NO_COLOR", "1")
-            .env("MARKNEXT", "1")
-            // Its own group, so stopping it stops what it started.
-            .process_group(0);
+            .env("MARKNEXT", "1");
+        // Its own group, so stopping it stops what it started.
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
         if let Some(cwd) = cwd {
             command.current_dir(cwd);
         }
