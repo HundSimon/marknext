@@ -5,6 +5,7 @@ edition = "2024"
 rust-version = "1.97"
 publish = false
 description = "A minimal WYSIWYG Markdown editor with CLI agents beside the document."
+license = "GPL-3.0-or-later"
 
 [workspace]
 
