@@ -382,7 +382,7 @@ impl Ctx {
         }
         self.source_mode.set(false);
         self.document.go_to_line(hit.line, self.query.get_untracked().trim());
-        self.say(format!("{}:{}", hit.path.display(), hit.line));
+        self.say(format!("{}:{}", crate::platform::slashed(&hit.path), hit.line));
         self.remember();
         self.focus_document();
     }
@@ -652,7 +652,7 @@ impl Ctx {
     fn file_names(&self) -> Option<(String, String)> {
         let path = std::path::absolute(self.document.path()?).ok()?;
         let cwd = self.panel.cwd.borrow().clone();
-        let relative = cwd.as_ref().and_then(|c| path.strip_prefix(c).ok()).map(|p| p.display().to_string());
+        let relative = cwd.as_ref().and_then(|c| path.strip_prefix(c).ok()).map(crate::platform::slashed);
         let full = path.display().to_string();
         Some((relative.unwrap_or_else(|| full.clone()), full))
     }
@@ -1588,12 +1588,14 @@ pub fn shell() -> impl IntoElement {
                 let ctx = ctx.clone();
                 move || {
                     let query = ctx.query.get();
-                    let root = ctx.workspace.get();
+                    // Recent files are kept canonical: compare them with
+                    // the canonical folder.
+                    let root = ctx.workspace.get().map(|r| crate::platform::canonical(&r));
                     let files = ctx.files.get();
                     let mut seen = HashSet::new();
                     let mut candidates: Vec<(PathBuf, String)> = Vec::new();
                     let shown = |path: &Path| match root.as_ref().and_then(|r| path.strip_prefix(r).ok()) {
-                        Some(relative) => relative.display().to_string(),
+                        Some(relative) => crate::platform::slashed(relative),
                         None => path.display().to_string(),
                     };
                     for path in ctx.recent.borrow().paths.iter().filter(|p| p.is_file()) {
@@ -1605,7 +1607,7 @@ pub fn shell() -> impl IntoElement {
                         for file in &files {
                             let path = root.join(file);
                             if seen.insert(path.clone()) {
-                                candidates.push((path, file.display().to_string()));
+                                candidates.push((path, crate::platform::slashed(file)));
                             }
                         }
                     }
@@ -1636,7 +1638,7 @@ pub fn shell() -> impl IntoElement {
                     hits.get()
                         .iter()
                         .enumerate()
-                        .map(|(i, h)| CommandItem::new(format!("hit:{i}"), format!("{}:{}  {}", h.path.display(), h.line, h.text)))
+                        .map(|(i, h)| CommandItem::new(format!("hit:{i}"), format!("{}:{}  {}", crate::platform::slashed(&h.path), h.line, h.text)))
                         .collect::<Vec<_>>()
                 }
             };

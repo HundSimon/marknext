@@ -51,7 +51,7 @@ impl Recent {
 
     /// Puts `path` first and writes the list.
     pub fn add(&mut self, path: &Path) {
-        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let path = crate::platform::canonical(path);
         self.paths.retain(|p| p != &path);
         self.paths.insert(0, path);
         self.paths.truncate(RECENT_LIMIT);

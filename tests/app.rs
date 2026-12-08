@@ -72,6 +72,12 @@ fn shows(app: &Headless, text: &str) -> bool {
     app.screen().texts().iter().any(|t| t.contains(text))
 }
 
+/// Whether the screen's texts, run together, hold `text`: a terminal
+/// line that wrapped is two texts.
+fn shows_across(app: &Headless, text: &str) -> bool {
+    app.screen().texts().concat().contains(text)
+}
+
 /// Lets timers run until `done` holds, for up to `limit`.
 fn until(app: &mut Headless, limit: Duration, mut done: impl FnMut(&Headless) -> bool) -> bool {
     let started = Instant::now();
@@ -257,13 +263,13 @@ fn f6_moves_between_document_and_agent_and_context_is_pasted() {
     // The shell's reference: the file and the paragraph's lines, typed
     // into its prompt as a paste and not run.
     app.press_key("ctrl+alt+r").unwrap();
-    assert!(until(&mut app, Duration::from_secs(10), |a| shows(a, "note.md:12-12")), "{:?}", app.screen().texts());
+    assert!(until(&mut app, Duration::from_secs(10), |a| shows_across(a, "note.md:12-12")), "{:?}", app.screen().texts());
     assert!(shows(&app, "Sent a reference to lines 12-12 to Shell"), "{:?}", app.screen().texts());
     // Sending moved the focus to the agent; F6 brings it back.
     app.press_key("f6").unwrap();
     app.settle();
     app.press_key("ctrl+alt+s").unwrap();
-    assert!(until(&mut app, Duration::from_secs(10), |a| shows(a, "From note.md, lines 12-12")), "{:?}", app.screen().texts());
+    assert!(until(&mut app, Duration::from_secs(10), |a| shows_across(a, "From note.md, lines 12-12")), "{:?}", app.screen().texts());
 }
 
 /// The file as another program left it: `TEXT` with `from` made `to`.
@@ -352,9 +358,12 @@ fn escape_stops_an_ai_command_that_is_still_writing() {
     app.settle();
     assert!(shows(&app, "Discarded the AI reply"), "{:?}", app.screen().texts());
     assert!(!shows(&app, "Writing…"), "{:?}", app.screen().texts());
-    // The command and what it started are gone.
-    let running = || std::process::Command::new("pgrep").args(["-f", "sleep 29.123"]).output().unwrap().status.success();
-    assert!(until(&mut app, Duration::from_secs(3), |_| !running()), "the AI command still runs");
+    // The command and what it started are gone (`pgrep` is Unix's).
+    #[cfg(unix)]
+    {
+        let running = || std::process::Command::new("pgrep").args(["-f", "sleep 29.123"]).output().unwrap().status.success();
+        assert!(until(&mut app, Duration::from_secs(3), |_| !running()), "the AI command still runs");
+    }
 }
 
 #[test]

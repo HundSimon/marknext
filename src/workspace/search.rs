@@ -1,7 +1,10 @@
-//! Searching the workspace's Markdown files with `rg`, or `grep` where rg
-//! is not installed, or by reading them here where neither is (Windows,
-//! often). The text is matched as typed (no patterns), ignoring case
-//! unless it has capitals.
+//! Searching the workspace's Markdown files with `rg`, or by reading them
+//! here where rg is not installed. The text is matched as typed (no
+//! patterns), ignoring case unless it has capitals.
+//!
+//! There is no `grep` step between the two: GNU and BSD grep disagree on
+//! what `--exclude-dir` matches, and the files read here are the ones the
+//! workspace lists anyway (git's, or a walk that skips hidden folders).
 
 use std::path::{Path, PathBuf};
 
@@ -24,13 +27,7 @@ fn has_program(name: &str) -> bool {
 
 /// The lines under `root` that hold `query`.
 pub fn search(root: &Path, query: &str) -> Result<Vec<Hit>, String> {
-    let tool = if has_program("rg") {
-        Tool::Rg
-    } else if has_program("grep") {
-        Tool::Grep
-    } else {
-        Tool::Here
-    };
+    let tool = if has_program("rg") { Tool::Rg } else { Tool::Here };
     search_with(tool, root, query)
 }
 
@@ -38,37 +35,21 @@ pub fn search(root: &Path, query: &str) -> Result<Vec<Hit>, String> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tool {
     Rg,
-    Grep,
     Here,
 }
 
 fn search_with(tool: Tool, root: &Path, query: &str) -> Result<Vec<Hit>, String> {
-    let mut command = if tool == Tool::Rg {
-        let mut c = crate::platform::command("rg");
-        c.args(["--null", "--line-number", "--no-heading", "--color", "never", "--fixed-strings", "--smart-case"]);
-        c.args(["--max-count", "20", "--max-columns", "400"]);
-        for ext in super::MARKDOWN_EXTENSIONS {
-            c.arg("--glob").arg(format!("*.{ext}"));
-        }
-        c
-    } else if tool == Tool::Grep {
-        let mut c = crate::platform::command("grep");
-        // `.?*`, not `.*`: GNU grep 3.8 and later match the pattern against
-        // the `.` searched too, and would skip everything. `--null`, not
-        // `-Z`, which is "decompress" to macOS's grep.
-        c.args(["-r", "-n", "-I", "--null", "-F", "-m", "20", "--exclude-dir=.?*", "--exclude-dir=node_modules", "--exclude-dir=target"]);
-        if !query.chars().any(char::is_uppercase) {
-            c.arg("-i");
-        }
-        for ext in super::MARKDOWN_EXTENSIONS {
-            c.arg(format!("--include=*.{ext}"));
-        }
-        c
-    } else {
+    if tool == Tool::Here {
         return Ok(search_here(root, query));
-    };
+    }
+    let mut command = crate::platform::command("rg");
+    command.args(["--null", "--line-number", "--no-heading", "--color", "never", "--fixed-strings", "--smart-case"]);
+    command.args(["--max-count", "20", "--max-columns", "400"]);
+    for ext in super::MARKDOWN_EXTENSIONS {
+        command.arg("--glob").arg(format!("*.{ext}"));
+    }
     let output = command.arg("--").arg(query).arg(".").current_dir(root).output().map_err(|e| e.to_string())?;
-    // Both end with 1 when nothing matched.
+    // It ends with 1 when nothing matched.
     if !output.status.success() && output.status.code() != Some(1) {
         let message = String::from_utf8_lossy(&output.stderr);
         return Err(message.lines().next().unwrap_or("the search failed").to_owned());
@@ -76,7 +57,6 @@ fn search_with(tool: Tool, root: &Path, query: &str) -> Result<Vec<Hit>, String>
     Ok(parse(&String::from_utf8_lossy(&output.stdout)))
 }
 
-/// Reads `path\0line:text` lines.
 /// The search without a program: each Markdown file read in turn.
 fn search_here(root: &Path, query: &str) -> Vec<Hit> {
     let fold = !query.chars().any(char::is_uppercase);
@@ -97,6 +77,7 @@ fn search_here(root: &Path, query: &str) -> Vec<Hit> {
     hits
 }
 
+/// Reads rg's `path\0line:text` lines.
 fn parse(output: &str) -> Vec<Hit> {
     output
         .lines()
@@ -140,7 +121,7 @@ mod tests {
         std::fs::write(dir.join("c.txt"), "needle\n").unwrap();
         std::fs::write(dir.join(".hidden/d.md"), "needle\n").unwrap();
         // Every tool installed here, and the one that needs none.
-        let tools = [(Tool::Rg, "rg"), (Tool::Grep, "grep"), (Tool::Here, "")];
+        let tools = [(Tool::Rg, "rg"), (Tool::Here, "")];
         for (tool, _) in tools.into_iter().filter(|(_, program)| program.is_empty() || has_program(program)) {
             let mut hits = search_with(tool, &dir, "needle").unwrap();
             hits.sort_by(|a, b| a.path.cmp(&b.path));

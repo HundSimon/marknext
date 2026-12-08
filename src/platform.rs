@@ -26,6 +26,33 @@ pub fn config_base() -> Option<PathBuf> {
     home().map(|h| h.join(".config"))
 }
 
+/// `path` with symlinks and `..` resolved, as `canonicalize` gives it but
+/// without the `\\?\` prefix it puts on Windows paths, so it compares
+/// equal to the same path reached another way. As it is when it does not
+/// exist.
+pub fn canonical(path: &Path) -> PathBuf {
+    let real = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    plain(&real.to_string_lossy()).map_or(real, PathBuf::from)
+}
+
+/// The plain form of a verbatim Windows path (`\\?\C:\a`, `\\?\UNC\host\share`).
+fn plain(path: &str) -> Option<String> {
+    let rest = path.strip_prefix(r"\\?\")?;
+    if let Some(unc) = rest.strip_prefix(r"UNC\") {
+        return Some(format!(r"\\{unc}"));
+    }
+    (rest.as_bytes().get(1) == Some(&b':')).then(|| rest.to_owned())
+}
+
+/// A relative path as shown to people and agents: parts joined with `/`
+/// on every system.
+pub fn slashed(path: &Path) -> String {
+    if path.is_absolute() {
+        return path.display().to_string();
+    }
+    path.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("/")
+}
+
 /// The endings Windows tries for a program named without one.
 fn extensions() -> Vec<String> {
     if !cfg!(windows) {
@@ -93,6 +120,10 @@ mod tests {
             assert_eq!(which("/bin/sh"), Some(PathBuf::from("/bin/sh")));
         }
         assert_eq!(which("surely-no-such-program-here"), None);
+        assert_eq!(plain(r"\\?\C:\Users\a.md").as_deref(), Some(r"C:\Users\a.md"));
+        assert_eq!(plain(r"\\?\UNC\host\share\a.md").as_deref(), Some(r"\\host\share\a.md"));
+        assert_eq!(plain("/home/a.md"), None);
+        assert_eq!(slashed(&Path::new("sub").join("other.md")), "sub/other.md");
         assert_eq!(which(""), None);
     }
 }

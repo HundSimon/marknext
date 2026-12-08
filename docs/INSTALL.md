@@ -34,7 +34,7 @@ macOS constants from the SDK headers; it has been type-checked but not yet run o
 
 The agent panel needs Windows 10 version 1809 or later, which brought the pseudoconsole (ConPTY). The shell tab starts
 PowerShell (`pwsh` when installed). Agents installed with npm, such as `claude.cmd`, are found on `PATH` and run
-through `cmd.exe`. Search in files uses `rg` or `grep` when one is on `PATH` and reads the files itself otherwise.
+through `cmd.exe`. Search in files uses `rg` when it is on `PATH` and reads the files itself otherwise, as on every system.
 
 The config folder is `%APPDATA%\marknext` (or `$XDG_CONFIG_HOME\marknext` when that is set). As on Linux, a second
 `marknext FILE` hands the file to the window that is already open. There is no installer yet. Like the macOS build,
