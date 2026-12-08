@@ -216,6 +216,7 @@ fn agent_tabs_keep_their_programs_apart() {
     app.wait_for("Start an agent").unwrap();
     app.press_key("enter").unwrap();
     app.settle();
+    assert!(shows(&app, "Shell 2"), "{:?}", app.screen().texts());
     app.type_text("id:agent-terminal-2", "echo second-$((2+2))\r").unwrap();
     assert!(until(&mut app, Duration::from_secs(10), |a| shows(a, "second-4")), "{:?}", app.screen().texts());
     // Back to the first tab: its screen is as it was.

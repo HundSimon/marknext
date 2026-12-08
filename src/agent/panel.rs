@@ -97,8 +97,11 @@ impl Panel {
         self.next_id.set(id + 1);
         let command = self.command(profile);
         let session = self.owner.run(|| Session::new(command));
+        // A second tab of one profile is told apart by its number.
+        let same = self.tabs.borrow().iter().filter(|t| t.profile.name == profile.name).count();
+        let name = if same == 0 { profile.name.clone() } else { format!("{} {}", profile.name, same + 1) };
         self.tabs.borrow_mut().push(Tab { id, profile: profile.clone(), session });
-        self.items.update(|items| items.push(Item { id, name: profile.name.clone() }));
+        self.items.update(|items| items.push(Item { id, name }));
         self.active.set(Some(id));
     }
 
