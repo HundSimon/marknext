@@ -11,6 +11,7 @@ mod draft;
 mod hygiene;
 mod perf_spike;
 mod settings;
+mod ui_polish;
 
 use std::{
     path::{Path, PathBuf},
@@ -31,15 +32,15 @@ use nsh_core::{
 use nsh_engine::{EngineConfig, Root};
 use nsh_testing::Headless;
 
-const TEXT: &str = "---\ntitle: Note\n---\n\n# Title\n\n* star item\n* another\n\n[r]: https://example.com\n\nLast paragraph with snake_case and a [ref link][r].\n";
+pub(crate) const TEXT: &str = "---\ntitle: Note\n---\n\n# Title\n\n* star item\n* another\n\n[r]: https://example.com\n\nLast paragraph with snake_case and a [ref link][r].\n";
 
 /// Serializes only the brief `startup::set` + `first_render` handoff; once
 /// `shell()` has mounted, tests run concurrently in their own temp folders.
-static START_LOCK: Mutex<()> = Mutex::new(());
+pub(crate) static START_LOCK: Mutex<()> = Mutex::new(());
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Shared read-only `XDG_CONFIG_HOME` for the test process.
-fn config_home() -> &'static Path {
+pub(crate) fn config_home() -> &'static Path {
     static CONFIG: OnceLock<PathBuf> = OnceLock::new();
     static INIT: Once = Once::new();
     let dir = CONFIG.get_or_init(|| std::env::temp_dir().join("marknext-test-config"));
@@ -116,7 +117,7 @@ impl Run {
     }
 
     /// The file as another program left it: `TEXT` with `from` made `to`.
-    fn written_elsewhere(&self, from: &str, to: &str) {
+    pub(crate) fn written_elsewhere(&self, from: &str, to: &str) {
         let text = TEXT.replace(from, to);
         // A new file in its place, as editors and agents write.
         let temp = self.note.with_extension("tmp");
@@ -158,11 +159,11 @@ fn start_configured(manual_clock: bool, with_other: bool) -> Run {
     Run { app, note, _dir: dir }
 }
 
-fn start() -> Run {
+pub(crate) fn start() -> Run {
     start_configured(false, false)
 }
 
-fn start_manual() -> Run {
+pub(crate) fn start_manual() -> Run {
     start_configured(true, false)
 }
 
@@ -206,7 +207,7 @@ fn the_palette_comes_with_ctrl_shift_p() {
 #[test]
 fn ctrl_p_opens_recent_files_from_the_document() {
     let mut app = start();
-    app.type_text("id:document", "").unwrap();
+    app.type_text("label:Document", "").unwrap();
     app.press_key("ctrl+p").unwrap();
     app.settle();
     assert!(shows(&app, "note.md"), "{:?}", app.screen().texts());
@@ -229,7 +230,7 @@ fn the_palette_opens_over_a_focused_terminal_and_ctrl_p_stays_with_the_shell() {
 #[test]
 fn opening_and_saving_changes_no_bytes() {
     let mut app = start();
-    app.type_text("id:document", "").unwrap();
+    app.type_text("label:Document", "").unwrap();
     app.press_key("ctrl+s").unwrap();
     app.settle();
     assert_eq!(app.on_disk(), TEXT);
@@ -238,9 +239,9 @@ fn opening_and_saving_changes_no_bytes() {
 #[test]
 fn an_edit_rewrites_only_its_block() {
     let mut app = start();
-    app.type_text("id:document", "").unwrap();
+    app.type_text("label:Document", "").unwrap();
     app.press_key("ctrl+end").unwrap();
-    app.type_text("id:document", " Added").unwrap();
+    app.type_text("label:Document", " Added").unwrap();
     app.press_key("ctrl+s").unwrap();
     app.settle();
     assert!(shows(&app, "Saved "), "{:?}", app.screen().texts());
@@ -251,9 +252,9 @@ fn an_edit_rewrites_only_its_block() {
 #[test]
 fn edits_are_saved_without_asking() {
     let mut app = start_manual();
-    app.type_text("id:document", "").unwrap();
+    app.type_text("label:Document", "").unwrap();
     app.press_key("ctrl+end").unwrap();
-    app.type_text("id:document", " Auto").unwrap();
+    app.type_text("label:Document", " Auto").unwrap();
     app.fast_forward(Duration::from_millis(1100)).unwrap();
     assert!(app.on_disk().contains("Auto"), "not saved: {:?}", app.on_disk());
     assert!(!shows(&app, "note.md •"), "still marked dirty: {:?}", app.screen().texts());
@@ -274,7 +275,7 @@ fn changes_on_disk_show_up_in_a_clean_document() {
 #[test]
 fn source_mode_shows_the_markdown_and_takes_edits_back() {
     let mut app = start();
-    app.type_text("id:document", "").unwrap();
+    app.type_text("label:Document", "").unwrap();
     app.press_key("ctrl+/").unwrap();
     app.settle();
     assert!(shows(&app, "(source)"), "{:?}", app.screen().texts());
@@ -303,7 +304,7 @@ fn the_agent_panel_runs_a_shell_through_the_pty() {
 #[test]
 fn formatting_keys_change_the_block_and_save_in_markdown() {
     let mut app = start();
-    app.type_text("id:document", "").unwrap();
+    app.type_text("label:Document", "").unwrap();
     app.press_key("ctrl+end").unwrap();
     app.press_key("ctrl+2").unwrap();
     app.press_key("ctrl+s").unwrap();
@@ -377,9 +378,9 @@ fn f6_moves_between_document_and_agent_and_context_is_pasted() {
 #[test]
 fn a_save_merges_what_another_program_wrote_to_other_blocks() {
     let mut app = start();
-    app.type_text("id:document", "").unwrap();
+    app.type_text("label:Document", "").unwrap();
     app.press_key("ctrl+end").unwrap();
-    app.type_text("id:document", " Mine.").unwrap();
+    app.type_text("label:Document", " Mine.").unwrap();
     app.written_elsewhere("# Title", "# Their title");
     app.press_key("ctrl+s").unwrap();
     app.settle();
@@ -392,9 +393,9 @@ fn a_save_merges_what_another_program_wrote_to_other_blocks() {
 #[test]
 fn a_conflict_waits_for_a_choice_and_takes_the_file() {
     let mut app = start_manual();
-    app.type_text("id:document", "").unwrap();
+    app.type_text("label:Document", "").unwrap();
     app.press_key("ctrl+end").unwrap();
-    app.type_text("id:document", " Mine.").unwrap();
+    app.type_text("label:Document", " Mine.").unwrap();
     app.written_elsewhere("Last paragraph", "Their last paragraph");
     app.press_key("ctrl+s").unwrap();
     app.wait_for("Keep mine").unwrap();
@@ -414,7 +415,7 @@ fn a_conflict_waits_for_a_choice_and_takes_the_file() {
 #[test]
 fn an_ai_action_replaces_the_block_in_one_undoable_step() {
     let mut app = start();
-    app.type_text("id:document", "").unwrap();
+    app.type_text("label:Document", "").unwrap();
     app.press_key("ctrl+end").unwrap();
     app.press_key("ctrl+shift+p").unwrap();
     app.wait_for("Show All Commands").unwrap();
@@ -438,7 +439,7 @@ fn an_ai_action_replaces_the_block_in_one_undoable_step() {
 #[test]
 fn escape_stops_an_ai_command_that_is_still_writing() {
     let mut app = start();
-    app.type_text("id:document", "").unwrap();
+    app.type_text("label:Document", "").unwrap();
     app.press_key("ctrl+end").unwrap();
     app.press_key("ctrl+j").unwrap();
     app.wait_for("Tell the AI what to do with this text").unwrap();
@@ -462,7 +463,7 @@ fn escape_stops_an_ai_command_that_is_still_writing() {
 #[test]
 fn a_failing_ai_command_says_why_and_changes_nothing() {
     let mut app = start();
-    app.type_text("id:document", "").unwrap();
+    app.type_text("label:Document", "").unwrap();
     app.press_key("ctrl+end").unwrap();
     app.press_key("ctrl+j").unwrap();
     app.wait_for("Tell the AI what to do with this text").unwrap();
@@ -485,7 +486,7 @@ fn title(app: &Headless) -> String {
 #[test]
 fn quick_open_finds_a_file_of_the_workspace_by_a_few_letters() {
     let mut app = start_with_other(false);
-    app.type_text("id:document", "").unwrap();
+    app.type_text("label:Document", "").unwrap();
     app.press_key("ctrl+p").unwrap();
     assert!(until(&mut app, Duration::from_secs(5), |a| shows(a, "sub/other.md")), "{:?}", app.screen().texts());
     app.type_text("id:palette", "sbothr").unwrap();
@@ -498,7 +499,7 @@ fn quick_open_finds_a_file_of_the_workspace_by_a_few_letters() {
 #[test]
 fn search_in_files_opens_the_file_at_the_matching_line() {
     let mut app = start_with_other(true);
-    app.type_text("id:document", "").unwrap();
+    app.type_text("label:Document", "").unwrap();
     app.press_key("ctrl+shift+f").unwrap();
     app.settle();
     app.type_text("id:palette", "unique needle").unwrap();
@@ -516,7 +517,7 @@ fn search_in_files_opens_the_file_at_the_matching_line() {
 #[test]
 fn find_highlights_matches_and_replace_all_is_saved() {
     let mut app = start_manual();
-    app.type_text("id:document", "").unwrap();
+    app.type_text("label:Document", "").unwrap();
     app.press_key("ctrl+h").unwrap();
     app.wait_for("Replace with").ok();
     app.type_text("id:find-query", "snake").unwrap();
@@ -535,7 +536,7 @@ fn find_highlights_matches_and_replace_all_is_saved() {
 #[test]
 fn go_to_heading_lists_the_documents_headings() {
     let mut app = start();
-    app.type_text("id:document", "").unwrap();
+    app.type_text("label:Document", "").unwrap();
     app.press_key("ctrl+shift+o").unwrap();
     app.settle();
     app.type_text("id:palette", "tit").unwrap();
@@ -548,7 +549,7 @@ fn go_to_heading_lists_the_documents_headings() {
 #[test]
 fn the_sidebar_shows_the_folder_and_the_outline() {
     let mut app = start_with_other(false);
-    app.type_text("id:document", "").unwrap();
+    app.type_text("label:Document", "").unwrap();
     app.press_key("ctrl+shift+l").unwrap();
     assert!(until(&mut app, Duration::from_secs(5), |a| shows(a, "sub")), "{:?}", app.screen().texts());
     let titles = |app: &Headless| app.screen().texts().iter().filter(|t| **t == "Title").count();
@@ -562,8 +563,17 @@ fn the_sidebar_shows_the_folder_and_the_outline() {
 #[test]
 fn table_keys_add_and_delete_rows_and_the_status_line_shows_the_markdown() {
     let mut app = start();
-    app.type_text("id:document", "").unwrap();
+    app.type_text("label:Document", "").unwrap();
+    // Ctrl+Home stops at the first line after the front matter, which shows
+    // as fields; Edit Front Matter as Text puts the caret in it.
     app.press_key("ctrl+home").unwrap();
+    app.settle();
+    assert!(until(&mut app, Duration::from_secs(2), |a| shows(a, "# Heading 1")), "{:?}", app.screen().texts());
+    app.press_key("ctrl+shift+p").unwrap();
+    app.settle();
+    app.type_text("id:palette", "Edit Front Matter as Text").unwrap();
+    app.settle();
+    app.press_key("enter").unwrap();
     app.settle();
     assert!(until(&mut app, Duration::from_secs(2), |a| shows(a, "--- Front matter")), "{:?}", app.screen().texts());
     app.press_key("ctrl+end").unwrap();
@@ -583,7 +593,7 @@ fn table_keys_add_and_delete_rows_and_the_status_line_shows_the_markdown() {
 #[test]
 fn f8_turns_focus_mode_on_and_off() {
     let mut app = start();
-    app.type_text("id:document", "").unwrap();
+    app.type_text("label:Document", "").unwrap();
     app.press_key("f8").unwrap();
     app.settle();
     assert!(shows(&app, "Focus mode: the other blocks are dimmed (F8 again ends it)"), "{:?}", app.screen().texts());
@@ -599,7 +609,7 @@ fn document_width(app: &Headless) -> f32 {
 #[test]
 fn the_text_column_gets_wider_and_narrower() {
     let mut app = start();
-    app.type_text("id:document", "").unwrap();
+    app.type_text("label:Document", "").unwrap();
     app.press_key("ctrl+alt+[").unwrap();
     app.settle();
     let narrow = document_width(&app);
@@ -686,7 +696,7 @@ fn real_claude_rewrites_a_paragraph() {
     };
     app.wait_for("Ready").unwrap();
     let mut app = Run { app, note, _dir: dir };
-    app.type_text("id:document", "").unwrap();
+    app.type_text("label:Document", "").unwrap();
     app.press_key("ctrl+end").unwrap();
     app.press_key("ctrl+j").unwrap();
     app.wait_for("Tell the AI what to do with this text").unwrap();

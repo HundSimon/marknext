@@ -31,6 +31,8 @@ pub enum Field {
     Bool(bool),
     /// A date or date and time, written bare where the format has dates.
     Date(String),
+    /// A number, written bare (`weight = 10`).
+    Number(String),
     List(Vec<String>),
 }
 
@@ -38,7 +40,7 @@ impl Field {
     /// The value as one line of text: a list's items with `, ` between.
     pub fn text(&self) -> String {
         match self {
-            Field::Text(s) | Field::Date(s) => s.clone(),
+            Field::Text(s) | Field::Date(s) | Field::Number(s) => s.clone(),
             Field::Bool(b) => b.to_string(),
             Field::List(items) => items.join(", "),
         }
@@ -49,7 +51,7 @@ impl Field {
     pub fn list(&self) -> Vec<String> {
         match self {
             Field::List(items) => items.clone(),
-            Field::Text(s) | Field::Date(s) if !s.trim().is_empty() => vec![s.trim().to_owned()],
+            Field::Text(s) | Field::Date(s) | Field::Number(s) if !s.trim().is_empty() => vec![s.trim().to_owned()],
             _ => Vec::new(),
         }
     }
@@ -147,6 +149,12 @@ fn strip_comment(value: &str) -> &str {
         at += c.len_utf8();
     }
     value.trim_end()
+}
+
+/// Whether `value`, as written, is a number (`10`, `-1.5`, `1_000`).
+pub fn is_number(value: &str) -> bool {
+    let digits = value.strip_prefix(['-', '+']).unwrap_or(value);
+    digits.starts_with(|c: char| c.is_ascii_digit()) && digits.replace('_', "").parse::<f64>().is_ok()
 }
 
 /// Whether `value` looks like a TOML date or date-time.
@@ -264,6 +272,73 @@ impl FrontMatter {
         self.len() == 0
     }
 
+    /// The keys it sets, in order: the top's, then in TOML those of each
+    /// table as `table.key`. A table of tables (`[[menu]]`) or a nested
+    /// one (`[params.author]`) is not read ([`Self::has_more`]).
+    pub fn keys(&self) -> Vec<String> {
+        let mut keys = Vec::new();
+        // The table the lines are in: the top (`Some(None)`), a named one,
+        // or one not read (`None`).
+        let mut table: Option<Option<String>> = Some(None);
+        for line in &self.lines {
+            if let Some(header) = self.header(line) {
+                table = header.map(Some);
+                continue;
+            }
+            let Some(current) = &table else { continue };
+            if let Some((key, _)) = key_of(line, self.format) {
+                keys.push(match current {
+                    Some(name) => format!("{name}.{key}"),
+                    None => key,
+                });
+            }
+        }
+        keys
+    }
+
+    /// The table a TOML header line opens: `Some(Some(name))` for one
+    /// [`Self::keys`] reads, `Some(None)` for one it does not.
+    fn header(&self, line: &str) -> Option<Option<String>> {
+        let trimmed = line.trim();
+        if self.format != Format::Toml || !trimmed.starts_with('[') {
+            return None;
+        }
+        let name = trimmed.strip_prefix('[').and_then(|t| t.strip_suffix(']')).map(str::trim);
+        Some(name.filter(|n| !n.is_empty() && !n.contains(['[', ']', '.', '"', '\''])).map(str::to_owned))
+    }
+
+    /// Whether it has tables [`Self::keys`] does not read (`[[menu]]`,
+    /// `[params.author]`).
+    pub fn has_more(&self) -> bool {
+        self.lines.iter().any(|l| self.header(l).is_some_and(|name| name.is_none()))
+    }
+
+    /// Whether `key`'s value is one a field can show and write back: a
+    /// line holding a scalar or a list, or a list on lines of its own. A
+    /// nested map, a block of text or an inline table is not.
+    pub fn editable(&self, key: &str) -> bool {
+        let Some((start, end)) = self.entry(key) else { return false };
+        let Some((_, rest)) = key_of(&self.lines[start], self.format) else { return false };
+        let value = strip_comment(rest.trim());
+        if value.starts_with(['{', '|', '>', '&', '*', '!']) || value.starts_with("\"\"\"") {
+            return false;
+        }
+        if end == start + 1 {
+            return true;
+        }
+        let more = &self.lines[start + 1..end];
+        match self.format {
+            Format::Yaml => {
+                value.is_empty()
+                    && more.iter().all(|l| {
+                        let item = l.trim_start();
+                        item.is_empty() || item.strip_prefix('-').is_some_and(|i| !strip_comment(i.trim()).contains(": "))
+                    })
+            }
+            Format::Toml => value.starts_with('['),
+        }
+    }
+
     /// The lines (start, end exclusive) of the table `[name]`'s entries
     /// in TOML; the top table for `None`.
     fn table(&self, name: Option<&str>) -> Option<(usize, usize)> {
@@ -360,6 +435,7 @@ impl FrontMatter {
                 "true" => Field::Bool(true),
                 "false" => Field::Bool(false),
                 v if self.format == Format::Toml && looks_like_date(v) => Field::Date(v.to_owned()),
+                v if is_number(v) => Field::Number(v.to_owned()),
                 v => Field::Text(unquote(v)),
             }),
         }
@@ -372,7 +448,7 @@ impl FrontMatter {
         match self.format {
             Format::Yaml => match value {
                 Field::Text(s) => vec![format!("{key}: {}", yaml_quote(s, false))],
-                Field::Date(s) => vec![format!("{key}: {s}")],
+                Field::Date(s) | Field::Number(s) => vec![format!("{key}: {s}")],
                 Field::Bool(b) => vec![format!("{key}: {b}")],
                 Field::List(items) => {
                     let inline = old.first().and_then(|l| key_of(l, Format::Yaml)).is_some_and(|(_, r)| r.trim().starts_with('['));
@@ -395,6 +471,7 @@ impl FrontMatter {
                 Field::Text(s) => format!("{key} = {}", toml_string(s)),
                 Field::Date(s) if looks_like_date(s) => format!("{key} = {s}"),
                 Field::Date(s) => format!("{key} = {}", toml_string(s)),
+                Field::Number(s) => format!("{key} = {s}"),
                 Field::Bool(b) => format!("{key} = {b}"),
                 Field::List(items) => {
                     format!("{key} = [{}]", items.iter().map(|i| toml_string(i)).collect::<Vec<_>>().join(", "))
@@ -509,5 +586,27 @@ mod tests {
         let fm = FrontMatter::parse("---\nurl: http://x.y/z\ntags: solo\n---").unwrap();
         assert_eq!(fm.get("url"), Some(Field::Text("http://x.y/z".into())));
         assert_eq!(fm.get("tags").unwrap().list(), vec!["solo".to_owned()]);
+    }
+
+    #[test]
+    fn keys_are_listed_with_what_a_field_can_edit() {
+        let yaml = "---\ntitle: T\nweight: 10\nversion: \"2\"\ntoc: true\ncover:\n  image: a.png\ndescription: |\n  Two\n  lines\naliases:\n  - /old\nlinks:\n  - name: x\n---";
+        let mut fm = FrontMatter::parse(yaml).unwrap();
+        assert_eq!(fm.keys(), ["title", "weight", "version", "toc", "cover", "description", "aliases", "links"]);
+        let editable: Vec<String> = fm.keys().into_iter().filter(|k| fm.editable(k)).collect();
+        assert_eq!(editable, ["title", "weight", "version", "toc", "aliases"]);
+        assert!(!fm.has_more());
+        // A number stays one; a quoted number stays a string.
+        assert_eq!(fm.get("weight"), Some(Field::Number("10".into())));
+        assert_eq!(fm.get("version"), Some(Field::Text("2".into())));
+        fm.set("weight", Some(&Field::Number("-2.5".into())));
+        assert!(fm.text().contains("\nweight: -2.5\n"), "{}", fm.text());
+
+        let toml = "+++\ntitle = 'T'\n[extra]\ntoc = true\n[[menu.main]]\nname = 'x'\n[params.author]\nname = 'y'\n+++";
+        let fm = FrontMatter::parse(toml).unwrap();
+        assert_eq!(fm.keys(), ["title", "extra.toc"]);
+        assert!(fm.has_more());
+        assert_eq!(fm.get("extra.toc"), Some(Field::Bool(true)));
+        assert!(is_number("1_000") && !is_number("2026-01-02") && !is_number("Infinity") && !is_number("-"));
     }
 }

@@ -10,14 +10,17 @@ use std::{
     rc::Rc,
 };
 
-use nsh_base::theme;
+use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 
 use super::profiles::Profile;
-use crate::term::{
-    emulator::Palette,
-    pty::PtyCommand,
-    session::{Session, State},
+use crate::{
+    term::{
+        emulator::Palette,
+        pty::PtyCommand,
+        session::{Session, State},
+    },
+    ui,
 };
 
 /// What the tab bar shows of a tab.
@@ -153,14 +156,26 @@ impl Panel {
     /// was none.
     pub fn close_active(&self) -> bool {
         let Some(id) = self.active.get_untracked() else { return false };
+        self.close(id)
+    }
+
+    /// Ends tab `id`'s program and closes it; false when it is not present.
+    pub fn close(&self, id: u64) -> bool {
         let mut tabs = self.tabs.borrow_mut();
         let Some(at) = tabs.iter().position(|t| t.id == id) else { return false };
         let tab = tabs.remove(at);
         tab.session.close();
-        let next = tabs.get(at).or_else(|| tabs.last()).map(|t| t.id);
+        let active_was_closed = self.active.get_untracked() == Some(id);
+        let next = if active_was_closed {
+            tabs.get(at).or_else(|| tabs.last()).map(|t| t.id)
+        } else {
+            self.active.get_untracked()
+        };
         drop(tabs);
         self.items.update(|items| items.retain(|i| i.id != id));
-        self.active.set(next);
+        if active_was_closed {
+            self.active.set(next);
+        }
         true
     }
 
@@ -168,15 +183,28 @@ impl Panel {
         self.tabs.borrow().iter().find(|t| t.id == id).map(|t| t.session.clone())
     }
 
-    pub fn view(&self) -> impl IntoElement {
+    pub fn view(&self, on_new_tab: impl Fn() + Clone + 'static, on_empty: impl Fn() + Clone + 'static) -> impl IntoElement {
         let active = self.active;
+        // Keep open terminals' OSC 10/11/12 color replies synced with live
+        // appearance changes.
+        {
+            let panel = self.clone();
+            effect(move || {
+                let current = palette();
+                for tab in panel.tabs.borrow().iter() {
+                    tab.session.shared.palette.set(current);
+                }
+            });
+        }
         // With one program the strip would only repeat its name (the
         // program's own banner says it, and its screen says when it
         // ended), so it shows from the second tab on.
         let strip = {
             let panel = self.clone();
+            let (on_new_tab, on_empty) = (on_new_tab.clone(), on_empty.clone());
             move || {
                 let panel = panel.clone();
+                let on_empty = on_empty.clone();
                 let tab_bar = each(
                     panel.items,
                     |item: &Item| item.id,
@@ -191,26 +219,73 @@ impl Panel {
                             }
                         };
                         let shown = move || active.get() == Some(id);
-                        let panel = panel.clone();
+                        let (select_panel, close_panel, on_empty) = (panel.clone(), panel.clone(), on_empty.clone());
                         view()
-                            .px_3()
-                            .h(px(28.0))
-                            .justify_center()
+                            .flex_row()
+                            .items_center()
+                            .min_w(px(0.0))
                             .border_b(move || if shown() { px(2.0) } else { px(0.0) })
                             .border_color(move || theme().primary)
-                            .on_press(move |_: &PressEvent| {
-                                panel.active.set(Some(id));
-                                panel.focus();
-                            })
-                            .child(text(label).text_xs().text_color(move || if shown() { theme().foreground } else { theme().muted_foreground }))
-                    }
+                            .child(
+                                button()
+                                    .role(Some(AccessibilityRole::Tab))
+                                    .selected(shown)
+                                    .test_id(&format!("agent-tab-{id}"))
+                                    .flex_row()
+                                    .items_center()
+                                    .h(px(28.0))
+                                    .pl_3()
+                                    .pr_1()
+                                    .min_w(px(0.0))
+                                    .hover(|s| s.bg(theme().accent))
+                                    .active(|s| s.opacity(0.8))
+                                    .focus_visible(|s| s.border_color(theme().ring))
+                                    .on_press(move || {
+                                        select_panel.active.set(Some(id));
+                                        select_panel.focus();
+                                    })
+                                    .child(
+                                        text(label)
+                                            .text_xs()
+                                            .truncate()
+                                            .text_color(move || if shown() { theme().foreground } else { theme().muted_foreground }),
+                                    ),
+                            )
+                            .child(
+                                button()
+                                    .test_id(&format!("agent-tab-close-{id}"))
+                                    .accessibility_label(Some(SharedString::from("Close agent tab")))
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_center()
+                                    .w(px(20.0))
+                                    .h(px(20.0))
+                                    .mr_1()
+                                    .rounded(move || theme().radius)
+                                    .hover(|s| s.bg(theme().accent))
+                                    .active(|s| s.opacity(0.75))
+                                    .focus_visible(|s| s.border_color(theme().ring))
+                                    .on_press(move || {
+                                        if close_panel.close(id) {
+                                            if close_panel.is_empty() {
+                                                on_empty();
+                                            } else {
+                                                close_panel.focus();
+                                            }
+                                        }
+                                    })
+                                    .child(text("×").text_xs().text_color(move || theme().muted_foreground)),
+                            )
+                    },
                 );
+                let new_tab = on_new_tab.clone();
                 view()
                     .flex_row()
                     .items_center()
                     .border_b_1()
                     .border_color(move || theme().border)
-                    .child(tab_bar)
+                    .child(view().flex_row().items_center().flex_1().min_w(px(0.0)).child(tab_bar))
+                    .child(view().px_1().child(ui::quiet_button("+", "agent-tab-new", "New agent tab", || false, move || new_tab())))
             }
         };
         let items = self.items;

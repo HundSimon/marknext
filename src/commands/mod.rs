@@ -132,7 +132,7 @@ pub const COMMANDS: &[Spec] = &[
     document("blog::LinkPost", "Link to Post…", "Blog", &["mod+alt+k"]),
     document("blog::InsertShortcode", "Insert Shortcode…", "Blog", &["mod+alt+t"]),
     document("blog::InsertSummary", "Insert Summary Divider", "Blog", &["mod+alt+m"]),
-    global("blog::ToggleFrontMatter", "Show or Hide the Post's Fields", "Blog", &[]),
+    document("blog::ToggleFrontMatter", "Edit Front Matter as Text", "Blog", &[]),
     global("view::ShowPosts", "Show Posts", "View", &[]),
 ];
 

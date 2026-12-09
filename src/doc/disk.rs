@@ -4,8 +4,11 @@ use std::{
     fs::{self, File},
     io::{self, Write},
     path::Path,
+    sync::atomic::{AtomicU64, Ordering},
     time::SystemTime,
 };
+
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// What tells one version of a file from another without reading it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,11 +32,7 @@ impl Stamp {
     }
 }
 
-/// Writes `bytes` to `path` so readers see the old file or the new one,
-/// never a part: a temporary file beside it, flushed to disk, then renamed
-/// over it. The file keeps its permissions. A symlink is followed, so the
-/// link stays and its target changes.
-pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+fn write_atomic_inner(path: &Path, bytes: &[u8], sync: bool) -> io::Result<()> {
     let path = match fs::canonicalize(path) {
         Ok(real) => real,
         Err(e) if e.kind() == io::ErrorKind::NotFound => path.to_path_buf(),
@@ -41,17 +40,20 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     };
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let name = path.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "not a file path"))?;
-    let temp = dir.join(format!(".{}.marknext-{}", name.to_string_lossy(), std::process::id()));
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let temp = dir.join(format!(".{}.marknext-{}-{seq}", name.to_string_lossy(), std::process::id()));
     let result = (|| {
         let mut file = File::create(&temp)?;
         file.write_all(bytes)?;
         if let Ok(meta) = fs::metadata(&path) {
             file.set_permissions(meta.permissions())?;
         }
-        file.sync_all()?;
+        if sync {
+            file.sync_all()?;
+        }
         fs::rename(&temp, &path)?;
-        // The rename itself reaches the disk with the directory.
-        if let Ok(dir) = File::open(dir) {
+        if sync && let Ok(dir) = File::open(dir) {
+            // The rename itself reaches the disk with the directory.
             let _ = dir.sync_all();
         }
         Ok(())
@@ -60,6 +62,20 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(&temp);
     }
     result
+}
+
+/// Writes `bytes` to `path` so readers see the old file or the new one,
+/// never a part: a temporary file beside it, flushed to disk, then renamed
+/// over it. The file keeps its permissions. A symlink is followed, so the
+/// link stays and its target changes.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_atomic_inner(path, bytes, true)
+}
+
+/// Atomic rename without blocking `fsync()`, for replaceable UI state
+/// (`session.json`, `recent.json`) that should never stall interactive edits.
+pub fn write_atomic_fast(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_atomic_inner(path, bytes, false)
 }
 
 #[cfg(test)]
@@ -87,6 +103,9 @@ mod tests {
             assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o640);
         }
         // No temporary file is left beside it.
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        write_atomic_fast(&path, b"fast text").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "fast text");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         fs::remove_dir_all(&dir).unwrap();
     }

@@ -24,9 +24,10 @@ use std::{
     path::PathBuf,
     process::Stdio,
     rc::Rc,
+    time::Duration,
 };
 
-use nsh_core::prelude::*;
+use nsh_core::{element::Spawned, prelude::*};
 use serde_json::Value;
 
 use crate::term::pty;
@@ -298,8 +299,21 @@ impl Run {
         let stdout = child.stdout.take();
         let this = run.clone();
         spawn(async move {
+            const STREAM_COALESCE: Duration = Duration::from_millis(40);
             // Bytes cut inside a character wait for the rest.
             let partial = RefCell::new(Vec::new());
+            let buffered = Rc::new(RefCell::new(String::new()));
+            let flush_timer: Rc<RefCell<Option<Spawned<()>>>> = Rc::new(RefCell::new(None));
+            let flushed_once = Cell::new(false);
+            let flush = {
+                let (buffered, this) = (buffered.clone(), this.clone());
+                move || {
+                    let pending = std::mem::take(&mut *buffered.borrow_mut());
+                    if !pending.is_empty() && !this.stopped.get() {
+                        this.output.update(|o| o.push_str(&pending));
+                    }
+                }
+            };
             if let Some(stdout) = stdout {
                 pump(stdout, &|bytes| {
                     let mut partial = partial.borrow_mut();
@@ -312,11 +326,24 @@ impl Run {
                     let text = String::from_utf8_lossy(&partial[..valid]).into_owned();
                     partial.drain(..valid);
                     if !this.stopped.get() && !text.is_empty() {
-                        this.output.update(|o| o.push_str(&text));
+                        buffered.borrow_mut().push_str(&text);
+                        if !flushed_once.replace(true) {
+                            flush();
+                        } else if flush_timer.borrow().is_none() {
+                            let (flush, slot) = (flush.clone(), flush_timer.clone());
+                            *flush_timer.borrow_mut() = Some(set_timeout(STREAM_COALESCE, move || {
+                                *slot.borrow_mut() = None;
+                                flush();
+                            }));
+                        }
                     }
                 })
                 .await;
             }
+            if let Some(task) = flush_timer.borrow_mut().take() {
+                task.cancel();
+            }
+            flush();
             let status = blocking(move || child.wait()).await;
             this.pid.set(None);
             if this.stopped.get() {

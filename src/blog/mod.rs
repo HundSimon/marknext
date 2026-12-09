@@ -666,33 +666,57 @@ pub fn publish_command(settings: Option<&serde_json::Value>) -> (Vec<String>, Op
     }
 }
 
+fn is_cjk(c: char) -> bool {
+    matches!(c as u32, 0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0x20000..=0x2FA1F)
+}
+
+/// Incremental word and reading-time counter matching [`reading`], so the
+/// editor can count words directly over AST text nodes without copying the
+/// whole document into a temporary `String`.
+#[derive(Default)]
+pub struct WordCounter {
+    words: usize,
+    ideographs: usize,
+    in_word: bool,
+}
+
+impl WordCounter {
+    pub fn push(&mut self, text: &str) {
+        for c in text.chars() {
+            if c.is_whitespace() {
+                self.in_word = false;
+            } else if is_cjk(c) {
+                self.ideographs += 1;
+                self.in_word = false;
+            } else if c.is_alphanumeric() {
+                if !self.in_word {
+                    self.words += 1;
+                }
+                self.in_word = true;
+            } else if !matches!(c, '\'' | '’' | '-' | '_' | '.') {
+                self.in_word = false;
+            }
+        }
+    }
+
+    /// Ends any word currently in progress (e.g. between blocks).
+    pub fn break_word(&mut self) {
+        self.in_word = false;
+    }
+
+    pub fn finish(self) -> (usize, usize) {
+        let minutes = (self.words as f64 / 230.0 + self.ideographs as f64 / 400.0).ceil() as usize;
+        (self.words + self.ideographs, minutes)
+    }
+}
+
 /// How many words a text has and how long it takes to read, in minutes:
 /// words between spaces, and each Chinese, Japanese or Korean character
 /// as one, read at 230 and 400 a minute.
 pub fn reading(text: &str) -> (usize, usize) {
-    let cjk = |c: char| {
-        matches!(c as u32, 0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0x20000..=0x2FA1F)
-    };
-    let mut ideographs = 0;
-    let mut words = 0;
-    for token in text.split_whitespace() {
-        let mut in_word = false;
-        for c in token.chars() {
-            if cjk(c) {
-                ideographs += 1;
-                in_word = false;
-            } else if c.is_alphanumeric() {
-                if !in_word {
-                    words += 1;
-                }
-                in_word = true;
-            } else if !matches!(c, '\'' | '’' | '-' | '_' | '.') {
-                in_word = false;
-            }
-        }
-    }
-    let minutes = (words as f64 / 230.0 + ideographs as f64 / 400.0).ceil() as usize;
-    (words + ideographs, minutes)
+    let mut counter = WordCounter::default();
+    counter.push(text);
+    counter.finish()
 }
 
 #[cfg(test)]

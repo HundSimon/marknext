@@ -69,21 +69,112 @@ fn hugo(tag: &str) -> Site {
 #[test]
 fn a_hugo_post_shows_its_fields_and_words() {
     let mut site = hugo("blog-fields");
-    assert!(site.until(|a| shows(a, "Hugo post")), "{:?}", site.texts());
-    assert!(shows(&site.app, "Draft"), "{:?}", site.texts());
-    assert!(shows(&site.app, "3 words · 1 min read"), "{:?}", site.texts());
-    // The site's tags the post lacks are offered.
+    // The site's tags the post lacks are offered once its posts are read.
     assert!(site.until(|a| shows(a, "go 1")), "{:?}", site.texts());
+    assert!(shows(&site.app, "Draft: on"), "{:?}", site.texts());
+    assert!(shows(&site.app, "3 words · 1 min read"), "{:?}", site.texts());
+    // The fields stand in the front matter's place: its text does not show,
+    // and there is no header over them.
+    let texts = site.texts();
+    assert!(!texts.iter().any(|t| t.contains("title: Hello")), "{texts:?}");
+    for gone in ["Hugo post", "Publish", "Hide fields"] {
+        assert!(!shows(&site.app, gone), "{gone}: {texts:?}");
+    }
 
     site.app.type_text("id:post-title", " again").unwrap();
     site.app.fast_forward(Duration::from_millis(1100)).unwrap();
     assert!(site.read("content/posts/hello.md").starts_with("---\ntitle: Hello again\n"), "{}", site.read("content/posts/hello.md"));
 
-    site.app.press("id:tag-go").unwrap();
+    site.app.press("id:tags-go").unwrap();
     site.app.press("id:post-draft").unwrap();
     site.app.fast_forward(Duration::from_millis(1100)).unwrap();
     let text = site.read("content/posts/hello.md");
     assert!(text.contains("draft: false\ntags:\n  - rust\n  - go\n---\n\nFirst words here.\n"), "{text}");
+}
+
+#[test]
+fn tab_puts_in_the_tag_being_typed() {
+    let mut site = hugo("blog-tab");
+    assert!(site.until(|a| shows(a, "go 1")), "{:?}", site.texts());
+    site.app.type_text("id:post-tags", ", g").unwrap();
+    site.app.settle();
+    // The one Tab takes is marked.
+    assert!(shows(&site.app, "Tab"), "{:?}", site.texts());
+    site.app.press_key("tab").unwrap();
+    site.app.settle();
+    assert!(!shows(&site.app, "Tab"), "{:?}", site.texts());
+    site.app.fast_forward(Duration::from_millis(1100)).unwrap();
+    let text = site.read("content/posts/hello.md");
+    assert!(text.contains("tags:\n  - rust\n  - go\n---\n"), "{text}");
+    // Typing goes on after the comma Tab left.
+    site.app.type_text("id:post-tags", "web").unwrap();
+    site.app.fast_forward(Duration::from_millis(1100)).unwrap();
+    let text = site.read("content/posts/hello.md");
+    assert!(text.contains("tags:\n  - rust\n  - go\n  - web\n---\n"), "{text}");
+}
+
+#[test]
+fn the_caret_stays_out_of_the_front_matter() {
+    let mut site = hugo("blog-caret");
+    // The caret starts after it, and Ctrl+Home, Up and Backspace keep it there.
+    site.app.type_text("label:Document", "A").unwrap();
+    site.app.press_key("ctrl+home").unwrap();
+    site.app.press_key("up").unwrap();
+    site.app.press_key("backspace").unwrap();
+    site.app.type_text("label:Document", "B").unwrap();
+    site.app.press_key("ctrl+s").unwrap();
+    site.app.settle();
+    let text = site.read("content/posts/hello.md");
+    assert!(text.ends_with("tags:\n  - rust\n---\n\nBAFirst words here.\n"), "{text}");
+    assert!(shows(&site.app, "Draft: on"), "{:?}", site.texts());
+}
+
+#[test]
+fn the_front_matter_is_edited_as_text_from_the_palette() {
+    let mut site = hugo("blog-text");
+    site.app.type_text("label:Document", "").unwrap();
+    site.command("Edit Front Matter as Text");
+    // Its text shows in place of the fields, the caret on its first key.
+    assert!(site.until(|a| a.screen().texts().iter().any(|t| t.contains("title: Hello"))), "{:?}", site.texts());
+    assert!(!shows(&site.app, "Draft: on"), "{:?}", site.texts());
+    site.app.type_text("label:Document", "slug: s\nsub").unwrap();
+    // Leaving it shows the fields again, made from what was typed: a key
+    // they have no field of their own for gets a row.
+    site.app.press_key("ctrl+end").unwrap();
+    site.app.settle();
+    assert!(site.until(|a| shows(a, "Draft: on")), "{:?}", site.texts());
+    assert!(shows(&site.app, "subtitle"), "{:?}", site.texts());
+    site.app.press_key("ctrl+s").unwrap();
+    site.app.settle();
+    let text = site.read("content/posts/hello.md");
+    assert!(text.starts_with("---\nslug: s\nsubtitle: Hello\ndate: "), "{text}");
+}
+
+#[test]
+fn a_post_of_front_matter_alone_gets_fields_and_a_line_to_write_on() {
+    let mut site = Site::new(
+        "blog-bare",
+        &[
+            ("hugo.toml", "baseURL = 'https://example.org/'\n"),
+            ("content/posts/new.md", "+++\ntitle = ''\ndate = 2024-08-20T18:55:03+08:00\ndraft = true\nweight = 10\ntoc = true\n[params]\nlayout = 'wide'\n[[menu.main]]\nname = 'x'\n+++\n"),
+        ],
+        "content/posts/new.md",
+    );
+    assert!(site.until(|a| shows(a, "Draft: on")), "{:?}", site.texts());
+    // Keys the form has no field of its own for get rows of their own.
+    for row in ["weight", "toc", "params.layout", "More is in the text: Edit Front Matter as Text in the palette shows it"] {
+        assert!(shows(&site.app, row), "{row}: {:?}", site.texts());
+    }
+    site.app.type_text("id:post-weight", "5").unwrap();
+    site.app.press("id:post-toc").unwrap();
+    site.app.type_text("label:Document", "Hello").unwrap();
+    site.app.press_key("ctrl+s").unwrap();
+    site.app.settle();
+    let text = site.read("content/posts/new.md");
+    assert_eq!(
+        text,
+        "+++\ntitle = ''\ndate = 2024-08-20T18:55:03+08:00\ndraft = true\nweight = 105\ntoc = false\n[params]\nlayout = 'wide'\n[[menu.main]]\nname = 'x'\n+++\n\nHello\n"
+    );
 }
 
 #[test]
@@ -107,10 +198,10 @@ fn new_posts_are_made_from_the_palette_and_listed() {
 #[test]
 fn double_brackets_link_another_post() {
     let mut site = hugo("blog-link");
-    assert!(site.until(|a| shows(a, "Hugo post")), "{:?}", site.texts());
-    site.app.type_text("id:document", "").unwrap();
+    assert!(site.until(|a| shows(a, "go 1")), "{:?}", site.texts());
+    site.app.type_text("label:Document", "").unwrap();
     site.app.press_key("ctrl+end").unwrap();
-    site.app.type_text("id:document", " See [[").unwrap();
+    site.app.type_text("label:Document", " See [[").unwrap();
     assert!(site.until(|a| shows(a, "Older post  ·  2025-05-06")), "{:?}", site.texts());
     site.app.type_text("id:palette", "old").unwrap();
     site.app.settle();
@@ -125,7 +216,7 @@ fn double_brackets_link_another_post() {
 #[test]
 fn shortcodes_and_the_summary_divider_go_in() {
     let mut site = hugo("blog-codes");
-    site.app.type_text("id:document", "").unwrap();
+    site.app.type_text("label:Document", "").unwrap();
     site.app.press_key("ctrl+end").unwrap();
     site.app.press_key("ctrl+alt+m").unwrap();
     site.app.settle();
@@ -135,7 +226,7 @@ fn shortcodes_and_the_summary_divider_go_in() {
     site.app.settle();
     site.app.press_key("enter").unwrap();
     site.app.settle();
-    site.app.type_text("id:document", "abc123").unwrap();
+    site.app.type_text("label:Document", "abc123").unwrap();
     site.app.press_key("ctrl+s").unwrap();
     site.app.settle();
     let text = site.read("content/posts/hello.md");
@@ -149,8 +240,7 @@ fn publishing_a_jekyll_draft_moves_it_into_the_posts() {
         &[("_config.yml", "title: Blog\n"), ("_posts/2026-01-01-first.md", "---\ntitle: First\n---\n\nHi.\n"), ("_drafts/idea.md", "---\ntitle: An idea\n---\n\nThinking.\n")],
         "_drafts/idea.md",
     );
-    assert!(site.until(|a| shows(a, "Jekyll post")), "{:?}", site.texts());
-    assert!(shows(&site.app, "In the drafts folder"), "{:?}", site.texts());
+    assert!(site.until(|a| shows(a, "In the drafts folder")), "{:?}", site.texts());
     site.command("Publish Post");
     assert!(site.until(|a| a.screen().texts().iter().any(|t| t.starts_with("Published An idea"))), "{:?}", site.texts());
     assert!(!site.root.join("_drafts/idea.md").exists());

@@ -28,8 +28,7 @@ pub struct Found {
 }
 
 impl Found {
-    fn new(doc: &Node, query: String, current: Option<usize>) -> Found {
-        let matches = if query.is_empty() { Vec::new() } else { matches(doc, &query) };
+    fn from_matches(doc: &Node, query: String, matches: Vec<(usize, usize)>, current: Option<usize>) -> Found {
         let current = if matches.is_empty() { None } else { Some(current.unwrap_or(0).min(matches.len() - 1)) };
         let decorations = matches
             .iter()
@@ -42,6 +41,17 @@ impl Found {
         let set = DecorationSet::create(doc, decorations);
         Found { query, matches, current, set }
     }
+
+    fn new(doc: &Node, query: String, current: Option<usize>) -> Found {
+        let matches = if query.is_empty() { Vec::new() } else { matches(doc, &query) };
+        Found::from_matches(doc, query, matches, current)
+    }
+
+    fn new_from(doc: &Node, query: String, from_pos: usize) -> Found {
+        let matches = if query.is_empty() { Vec::new() } else { matches(doc, &query) };
+        let current = matches.iter().position(|&(f, _)| f >= from_pos).unwrap_or(0);
+        Found::from_matches(doc, query, matches, Some(current))
+    }
 }
 
 /// Where `query` is in `doc`'s text blocks, as `(from, to)` positions.
@@ -50,16 +60,45 @@ pub fn matches(doc: &Node, query: &str) -> Vec<(usize, usize)> {
         return Vec::new();
     }
     let fold = !query.chars().any(char::is_uppercase);
+    let ascii_query = query.is_ascii();
     let lower = |c: char| if fold { c.to_lowercase().next().unwrap_or(c) } else { c };
     let wanted: Vec<char> = query.chars().map(lower).collect();
+    let wanted_bytes = query.as_bytes();
     let mut out = Vec::new();
+    let mut chars: Vec<(char, usize)> = Vec::new();
     doc.descendants(&mut |node, pos, _, _| {
         if !node.is_textblock() {
             return true;
         }
+        // Fast path: single plain-ASCII text child and ASCII query -> zero
+        // per-block heap allocation (UTF-16 offsets equal byte offsets).
+        if ascii_query
+            && node.child_count() == 1
+            && let Some(text) = node.child(0).text()
+            && text.is_ascii()
+        {
+            let hay = text.as_bytes();
+            let qlen = wanted_bytes.len();
+            let base = pos + 1;
+            let mut i = 0;
+            while i + qlen <= hay.len() {
+                let hit = if fold {
+                    hay[i..i + qlen].eq_ignore_ascii_case(wanted_bytes)
+                } else {
+                    &hay[i..i + qlen] == wanted_bytes
+                };
+                if hit {
+                    out.push((base + i, base + i + qlen));
+                    i += qlen;
+                } else {
+                    i += 1;
+                }
+            }
+            return false;
+        }
         // Each character and where it starts; anything inline but text is
         // one position no query matches.
-        let mut chars: Vec<(char, usize)> = Vec::new();
+        chars.clear();
         let mut at = pos + 1;
         for child in node.content().iter() {
             match child.text() {
@@ -110,7 +149,25 @@ impl PluginSpec for Find {
         let old = value.clone().downcast::<Found>().unwrap_or_default();
         if let Some(meta) = tr.get_meta(SET) {
             let query = meta.get("query").and_then(Value::as_str).unwrap_or_default().to_owned();
+            if let Some(from_pos) = meta.get("from").and_then(Value::as_u64).map(|n| n as usize) {
+                return if !tr.doc_changed() && query == old.query {
+                    let current = old.matches.iter().position(|&(f, _)| f >= from_pos).unwrap_or(0);
+                    if old.matches.is_empty() || old.current == Some(current) {
+                        old
+                    } else {
+                        Arc::new(Found::from_matches(new.doc(), query, old.matches.clone(), Some(current)))
+                    }
+                } else {
+                    Arc::new(Found::new_from(new.doc(), query, from_pos))
+                };
+            }
             let current = meta.get("current").and_then(Value::as_u64).map(|n| n as usize);
+            if !tr.doc_changed() && query == old.query {
+                if current == old.current {
+                    return old;
+                }
+                return Arc::new(Found::from_matches(new.doc(), query, old.matches.clone(), current));
+            }
             return Arc::new(Found::new(new.doc(), query, current));
         }
         if old.query.is_empty() || !tr.doc_changed() {
@@ -157,5 +214,13 @@ mod tests {
     fn positions_count_utf16_units() {
         let (doc, _) = markdown::parse(&markdown::schema(), "😀 é x\n").unwrap();
         assert_eq!(texts(&doc, &matches(&doc, "x")), ["x"]);
+    }
+
+    #[test]
+    fn ascii_fast_path_matches_case_and_multiple_occurrences() {
+        let (doc, _) = markdown::parse(&markdown::schema(), "alpha Alpha ALPHA\n\nno hit here\n\nalpha!\n").unwrap();
+        assert_eq!(texts(&doc, &matches(&doc, "alpha")), ["alpha", "Alpha", "ALPHA", "alpha"]);
+        assert_eq!(texts(&doc, &matches(&doc, "Alpha")), ["Alpha"]);
+        assert_eq!(texts(&doc, &matches(&doc, "ALPHA")), ["ALPHA"]);
     }
 }

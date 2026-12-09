@@ -2,15 +2,18 @@
 //! characters in order anywhere in the candidate, scored so that runs of
 //! characters, word starts and matches in the file name rank first.
 
-/// The score of `candidate` for `query` (higher is better), or `None` when
-/// it does not hold the query's characters in order. Case is ignored.
-pub fn score(query: &str, candidate: &str) -> Option<i64> {
-    let query: Vec<char> = query.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect();
+fn prepare_query(query: &str) -> Vec<char> {
+    query.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect()
+}
+
+fn score_prepared(query: &[char], candidate: &str, chars: &mut Vec<char>, lower: &mut Vec<char>) -> Option<i64> {
     if query.is_empty() {
         return Some(0);
     }
-    let chars: Vec<char> = candidate.chars().collect();
-    let lower: Vec<char> = chars.iter().map(|c| c.to_lowercase().next().unwrap_or(*c)).collect();
+    chars.clear();
+    chars.extend(candidate.chars());
+    lower.clear();
+    lower.extend(chars.iter().map(|c| c.to_lowercase().next().unwrap_or(*c)));
     // Where the file name starts: matches there count more.
     let name_start = chars.iter().rposition(|&c| c == '/' || c == '\\').map_or(0, |i| i + 1);
     let word_start = |i: usize| {
@@ -52,11 +55,27 @@ pub fn score(query: &str, candidate: &str) -> Option<i64> {
     Some(total * 100 - chars.len() as i64 - first.min(50) as i64)
 }
 
+/// The score of `candidate` for `query` (higher is better), or `None` when
+/// it does not hold the query's characters in order. Case is ignored.
+pub fn score(query: &str, candidate: &str) -> Option<i64> {
+    let query = prepare_query(query);
+    let (mut chars, mut lower) = (Vec::new(), Vec::new());
+    score_prepared(&query, candidate, &mut chars, &mut lower)
+}
+
 /// The indices of `candidates` that match `query`, best first; ties keep
 /// their order.
 pub fn rank<'a>(query: &str, candidates: impl IntoIterator<Item = &'a str>) -> Vec<usize> {
-    let mut scored: Vec<(i64, usize)> =
-        candidates.into_iter().enumerate().filter_map(|(i, c)| score(query, c).map(|s| (s, i))).collect();
+    let query = prepare_query(query);
+    if query.is_empty() {
+        return candidates.into_iter().enumerate().map(|(i, _)| i).collect();
+    }
+    let (mut chars, mut lower) = (Vec::new(), Vec::new());
+    let mut scored: Vec<(i64, usize)> = candidates
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, c)| score_prepared(&query, c, &mut chars, &mut lower).map(|s| (s, i)))
+        .collect();
     scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     scored.into_iter().map(|(_, i)| i).collect()
 }

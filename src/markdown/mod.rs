@@ -133,7 +133,12 @@ pub fn parse(schema: &Schema, input: &str) -> Result<(Node, Source), String> {
     }
 
     let mut nodes: Vec<Node> = source.chunks.iter().flat_map(|c| c.nodes.iter().cloned()).collect();
-    if nodes.is_empty() {
+    // Text to write in: an empty paragraph (never written) in an empty
+    // document, or after front matter with nothing under it (a new post).
+    let only_front_matter = nodes.len() == 1
+        && nodes[0].ty().name() == RAW_BLOCK
+        && nodes[0].attrs().get("kind").and_then(Value::as_str) == Some(raw_kind::FRONT_MATTER);
+    if nodes.is_empty() || only_front_matter {
         nodes.push(schema.node("paragraph", None, Fragment::empty(), Vec::new()).map_err(|e| format!("{e:?}"))?);
     }
     let doc = schema.node("doc", None, Fragment::from(nodes), Vec::new()).map_err(|e| format!("{e:?}"))?;

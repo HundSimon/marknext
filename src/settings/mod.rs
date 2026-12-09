@@ -139,7 +139,7 @@ impl Recent {
         if let Some(dir) = file.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        if let Err(e) = crate::doc::disk::write_atomic(file, Value::Array(list).to_string().as_bytes()) {
+        if let Err(e) = crate::doc::disk::write_atomic_fast(file, Value::Array(list).to_string().as_bytes()) {
             log::warn!("{}: {e}", file.display());
         }
     }
@@ -233,10 +233,15 @@ impl Session {
     }
 
     pub fn save(&self, file: &Path) {
+        Session::save_json(file, &self.to_json());
+    }
+
+    /// Writes a pre-serialized session JSON payload atomically without `fsync`.
+    pub fn save_json(file: &Path, json: &str) {
         if let Some(dir) = file.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        if let Err(e) = crate::doc::disk::write_atomic(file, self.to_json().as_bytes()) {
+        if let Err(e) = crate::doc::disk::write_atomic_fast(file, json.as_bytes()) {
             log::warn!("{}: {e}", file.display());
         }
     }

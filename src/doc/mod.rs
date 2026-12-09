@@ -10,6 +10,7 @@ pub mod disk;
 pub mod assets;
 pub mod find;
 mod flash;
+pub mod front;
 mod focus;
 pub mod views;
 pub mod keys;
@@ -94,10 +95,6 @@ fn is_empty_paragraph(node: &Node) -> bool {
     node.ty().name() == "paragraph" && node.child_count() == 0
 }
 
-fn is_front_matter(node: &Node) -> bool {
-    node.ty().name() == RAW_BLOCK && node.attrs().get("kind").and_then(serde_json::Value::as_str) == Some(raw_kind::FRONT_MATTER)
-}
-
 /// A raw block of `kind` holding `text`.
 fn raw_node(schema: &nsh_base::rich_editor::model::Schema, kind: &str, language: Option<&str>, text: &str) -> Result<Node, String> {
     let attrs = [
@@ -148,7 +145,9 @@ pub enum DiskChange {
 
 fn state(doc: Node) -> Result<EditorState, String> {
     let schema = doc.ty().schema().clone();
-    EditorState::create(EditorStateConfig::new(schema).doc(doc).plugins({
+    // The caret starts in the text, after any front matter.
+    let start = front::body_start(&doc);
+    let mut config = EditorStateConfig::new(schema).doc(doc.clone()).plugins({
         // The window's keys first, so they come before the editor's own.
         let mut plugins = vec![keys::plugin()];
         plugins.extend(markdown::plugins());
@@ -156,8 +155,13 @@ fn state(doc: Node) -> Result<EditorState, String> {
         plugins.push(find::plugin());
         plugins.push(focus::plugin());
         plugins.push(views::editing());
+        plugins.push(front::plugin());
         plugins
-    })).map_err(|e| format!("{e:?}"))
+    });
+    if let Some(start) = start {
+        config = config.selection(TextSelection::create(&doc, start, None).into());
+    }
+    EditorState::create(config).map_err(|e| format!("{e:?}"))
 }
 
 fn read(path: &Path) -> Result<String, String> {
@@ -243,7 +247,17 @@ impl Document {
     /// Whether the document differs from what was last read or written.
     pub fn is_dirty(&self) -> bool {
         let doc = self.session.state().doc().clone();
-        doc != self.lock().synced
+        let synced = self.lock().synced.clone();
+        if doc.ptr_eq(&synced) {
+            return false;
+        }
+        if doc.content().size() != synced.content().size() || doc.child_count() != synced.child_count() {
+            return true;
+        }
+        (0..doc.child_count()).any(|i| {
+            let (a, b) = (doc.child(i), synced.child(i));
+            !a.ptr_eq(b) && a != b
+        })
     }
 
     /// The document as Markdown, as a save would write it.
@@ -506,11 +520,21 @@ impl Document {
         }
     }
 
-    /// Selects `from..to` and scrolls to it.
+    /// Selects `from..to` and scrolls to it; a selection in the front
+    /// matter goes after it ([`front`]).
     pub fn select(&self, from: usize, to: usize) {
+        self.select_in(from, to, false);
+    }
+
+    /// Selects `from..to`, in the front matter too when `enter` (showing
+    /// its text).
+    fn select_in(&self, from: usize, to: usize, enter: bool) {
         let state = self.session.state();
         let mut tr = state.tr();
         tr.set_selection(TextSelection::create(state.doc(), from, Some(to)));
+        if enter {
+            tr.set_meta(front::EDIT, serde_json::Value::Bool(true));
+        }
         self.show(&state, tr);
     }
 
@@ -542,9 +566,10 @@ impl Document {
         let skip = if wanted.is_empty() { 0 } else { before.matches(&wanted).count() };
         let found: Vec<(usize, usize)> =
             if needle.is_empty() { Vec::new() } else { find::matches(&doc, needle).into_iter().filter(|&(f, t)| f >= start && t <= end).collect() };
+        // A line of the front matter shows it as text.
         match found.get(skip).or(found.last()) {
-            Some(&(from, to)) => self.select(from, to),
-            None => self.select(start + 1, start + 1),
+            Some(&(from, to)) => self.select_in(from, to, true),
+            None => self.select_in(start + 1, start + 1, true),
         }
     }
 
@@ -553,9 +578,8 @@ impl Document {
     pub fn find(&self, query: &str) {
         let state = self.session.state();
         let from = state.selection().from();
-        let current = find::matches(state.doc(), query).iter().position(|&(f, _)| f >= from).unwrap_or(0);
         let mut tr = state.tr();
-        tr.set_meta(find::SET, serde_json::json!({ "query": query, "current": current }));
+        tr.set_meta(find::SET, serde_json::json!({ "query": query, "from": from }));
         tr.set_meta("addToHistory", serde_json::Value::Bool(false));
         if let Ok(next) = state.apply(tr) {
             self.session.update_state(next);
@@ -588,6 +612,8 @@ impl Document {
     fn find_select(&self, state: &EditorState, mut tr: Transaction, query: &str, index: usize, (from, to): (usize, usize)) {
         tr.set_meta(find::SET, serde_json::json!({ "query": query, "current": index }));
         tr.set_selection(TextSelection::create(tr.doc(), from, Some(to)));
+        // A match in the front matter shows it as text.
+        tr.set_meta(front::EDIT, serde_json::Value::Bool(true));
         self.show(state, tr);
     }
 
@@ -607,6 +633,7 @@ impl Document {
                 tr.set_meta(find::SET, serde_json::json!({ "query": found.query, "current": next }));
                 let (f, t) = rest[next];
                 tr.set_selection(TextSelection::create(tr.doc(), f, Some(t)));
+                tr.set_meta(front::EDIT, serde_json::Value::Bool(true));
                 self.show(&state, tr);
             }
             None => self.show(&state, tr),
@@ -733,40 +760,86 @@ impl Document {
     pub fn front_matter(&self) -> Option<FrontMatter> {
         let state = self.session.state();
         let first = state.doc().maybe_child(0)?;
-        if !is_front_matter(first) {
+        if !front::is_front_matter(first) {
             return None;
         }
         FrontMatter::parse(&first.text_content())
     }
 
+    /// The front matter node at the top of the document, if any.
+    pub fn front_matter_node(&self) -> Option<Node> {
+        let state = self.session.state();
+        state.doc().maybe_child(0).filter(|n| front::is_front_matter(n)).cloned()
+    }
+
     /// The front matter's text as the document has it, empty when it has
     /// none.
     pub fn front_matter_text(&self) -> String {
-        let state = self.session.state();
-        state.doc().maybe_child(0).filter(|n| is_front_matter(n)).map(Node::text_content).unwrap_or_default()
+        self.front_matter_node().map(|n| n.text_content()).unwrap_or_default()
     }
 
     /// Makes `front_matter` the document's, in place of the one it has or
-    /// at its top, as one undoable step.
+    /// at its top, as one undoable step. Front matter already there keeps
+    /// its node, whose text changes, so its fields stay as they are.
     pub fn set_front_matter(&self, front_matter: &FrontMatter) -> Result<(), String> {
         let state = self.session.state();
         let doc = state.doc().clone();
         let text = front_matter.text();
-        let has = doc.maybe_child(0).is_some_and(is_front_matter);
-        if has && doc.child(0).text_content() == text {
-            return Ok(());
-        }
         let language = match front_matter.format {
             crate::blog::frontmatter::Format::Yaml => "yaml",
             crate::blog::frontmatter::Format::Toml => "toml",
         };
-        let node = raw_node(doc.ty().schema(), raw_kind::FRONT_MATTER, Some(language), &text)?;
-        let end = if has { doc.child(0).node_size() } else { 0 };
         let mut tr = state.tr();
-        tr.replace_with(0, end, Fragment::from(node)).map_err(|e| format!("{e:?}"))?;
+        match doc.maybe_child(0).filter(|n| front::is_front_matter(n)) {
+            Some(old) if old.text_content() == text => return Ok(()),
+            Some(old) if old.attrs().get("language").and_then(serde_json::Value::as_str) == Some(language) => {
+                let end = old.node_size() - 1;
+                if text.is_empty() {
+                    tr.delete(1, end).map_err(|e| format!("{e:?}"))?;
+                } else {
+                    tr.replace_with(1, end, Fragment::from(doc.ty().schema().text(&text, Vec::new()))).map_err(|e| format!("{e:?}"))?;
+                }
+            }
+            old => {
+                let node = raw_node(doc.ty().schema(), raw_kind::FRONT_MATTER, Some(language), &text)?;
+                let end = old.map_or(0, Node::node_size);
+                tr.replace_with(0, end, Fragment::from(node)).map_err(|e| format!("{e:?}"))?;
+            }
+        }
         let next = state.apply(tr).map_err(|e| format!("{e:?}"))?;
         self.session.update_state(next);
         Ok(())
+    }
+
+    /// Whether the caret is in the front matter's text.
+    pub fn in_front_matter(&self) -> bool {
+        let state = self.session.state();
+        front::end(state.doc()).is_some_and(|end| {
+            let selection = state.selection();
+            !selection.is_all() && selection.from() >= 1 && selection.to() < end
+        })
+    }
+
+    /// Shows the front matter as text with the caret on its first key's
+    /// line, making `empty` the document's first when it has none.
+    pub fn edit_front_matter(&self, empty: impl FnOnce() -> FrontMatter) -> Result<(), String> {
+        if front::end(self.session.state().doc()).is_none() {
+            self.set_front_matter(&empty())?;
+        }
+        let state = self.session.state();
+        let text = state.doc().child(0).text_content();
+        // After the opening fence.
+        let line = text.find('\n').map_or(text.chars().count(), |at| text[..at].chars().count() + 1);
+        self.select_in(1 + line, 1 + line, true);
+        Ok(())
+    }
+
+    /// Puts the caret in the text after the front matter, where it shows
+    /// as fields again.
+    pub fn leave_front_matter(&self) {
+        if let Some(start) = front::body_start(self.session.state().doc()) {
+            self.select(start, start);
+        }
     }
 
     /// Puts `nodes` after the top-level block the caret is in (in its
@@ -884,6 +957,30 @@ impl Document {
         tr.set_selection(TextSelection::create(tr.doc(), end, None));
         tr.set_meta("addToHistory", serde_json::Value::Bool(false));
         self.show(&state, tr);
+    }
+
+    /// The document's word count and reading time in minutes, counting
+    /// directly over prose text nodes without allocating a concatenated copy.
+    pub fn word_stats(&self) -> (usize, usize) {
+        fn walk(node: &Node, counter: &mut crate::blog::WordCounter) {
+            if node.ty().name() == RAW_BLOCK {
+                return;
+            }
+            if let Some(text) = node.text() {
+                if !node.marks().iter().any(|m| m.ty.name() == RAW_INLINE) {
+                    counter.push(text);
+                }
+                return;
+            }
+            for child in node.content().iter() {
+                walk(child, counter);
+            }
+            counter.break_word();
+        }
+        let state = self.session.state();
+        let mut counter = crate::blog::WordCounter::default();
+        walk(state.doc(), &mut counter);
+        counter.finish()
     }
 
     /// The document's prose: its text without front matter, tags and
@@ -1225,5 +1322,12 @@ mod block_tests {
         let blocks = document.selected_blocks().unwrap();
         document.put_blocks(&blocks, "summary", true).unwrap();
         assert_eq!(document.markdown(), "one\n\nsummary\n\ntwo\n");
+    }
+
+    #[test]
+    fn word_stats_matches_prose_reading_without_allocating_prose() {
+        let document = doc("---\ntitle: Ignored\n---\n\n# Hello **world**!\n\nA **join**ed word, 你好世界, and `code`.\n\n$$\nx + y\n$$\n");
+        assert_eq!(document.word_stats(), crate::blog::reading(&document.prose()));
+        assert_eq!(document.word_stats().0, 11);
     }
 }

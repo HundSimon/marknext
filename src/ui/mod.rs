@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use nsh_base::{rich_editor::view::RichEditorClasses, tokens_of};
+use nsh_base::{button, rich_editor::view::RichEditorClasses, theme, tokens_of};
 use nsh_core::{element::desktop::current_window, prelude::*};
 
 /// The theme file, as `nsh.json` names it.
@@ -100,7 +100,9 @@ pub fn document_classes() -> RichEditorClasses {
         ("blockquote", "my-3 pl-4 border-l-4 border-border text-(--quote)"),
         ("codeBlock", "my-3 px-4 py-3 rounded-md bg-(--code) font-mono text-sm leading-6"),
         ("rawBlock", "my-3 px-4 py-3 rounded-md bg-(--code) font-mono text-sm leading-6 text-muted-foreground"),
-        ("rawBlock[kind=frontMatter]", "mt-0 mb-6"),
+        // Its fields are part of the page; its source, edited as text, has
+        // its own code look (`doc::views`).
+        ("rawBlock[kind=frontMatter]", "mt-0 mb-6 px-0 py-0 rounded-none bg-transparent font-sans text-sm text-foreground"),
         ("rawBlock[kind=footnote]", "bg-transparent px-0 py-1 my-1 font-sans text-sm leading-6"),
         ("rawBlock[kind=shortcode]", "py-2 border-l-2 border-primary rounded-l-none"),
         ("rawBlock[kind=summary]", "bg-transparent px-0 py-1 my-4 font-sans text-xs"),
@@ -135,4 +137,134 @@ pub fn reply_classes() -> nsh_base::TextViewClasses {
     let mut classes = nsh_base::TextViewClasses::default();
     classes.paragraph = Some("text-sm leading-6 my-1".into());
     classes
+}
+
+/// A compact bordered button (`primary` fills with the primary accent).
+pub fn push_button(
+    label: impl Into<SharedString>,
+    id: impl AsRef<str>,
+    primary: bool,
+    disabled: impl Fn() -> bool + 'static,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let label: SharedString = label.into();
+    let base = button()
+        .on_press(on_press)
+        .disabled(disabled)
+        .test_id(id.as_ref())
+        .accessibility_label(Some(label.clone()))
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .min_w(px(28.0))
+        .h(px(28.0))
+        .px_2()
+        .rounded(move || theme().radius)
+        .border_1()
+        .active(|s| s.opacity(0.75))
+        .disabled_style(|s| s.opacity(0.4))
+        .focus_visible(|s| s.border_color(theme().ring));
+    if primary {
+        base.bg(move || theme().primary)
+            .border_color(move || theme().primary)
+            .hover(|s| s.opacity(0.9))
+            .child(text(label).text_xs().font_weight(FontWeight::MEDIUM).text_color(move || theme().primary_foreground))
+            .into_element()
+    } else {
+        base.bg(move || theme().background)
+            .border_color(move || theme().border)
+            .hover(|s| s.bg(theme().accent))
+            .child(text(label).text_xs().text_color(move || theme().foreground))
+            .into_element()
+    }
+}
+
+/// A quiet, borderless chrome button (find bar, inline actions, tab controls).
+pub fn quiet_button(
+    label: impl Into<SharedString>,
+    id: impl AsRef<str>,
+    accessibility_label: impl Into<SharedString>,
+    disabled: impl Fn() -> bool + 'static,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let label: SharedString = label.into();
+    let a11y: SharedString = accessibility_label.into();
+    button()
+        .on_press(on_press)
+        .disabled(disabled)
+        .test_id(id.as_ref())
+        .accessibility_label(Some(a11y))
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .min_w(px(24.0))
+        .h(px(26.0))
+        .px_2()
+        .rounded(move || theme().radius)
+        .border_1()
+        .border_color(nsh_core::color::rgba(0))
+        .hover(|s| s.bg(theme().accent))
+        .active(|s| s.opacity(0.75))
+        .disabled_style(|s| s.opacity(0.35))
+        .focus_visible(|s| s.border_color(theme().ring))
+        .child(text(label).text_xs().text_color(move || theme().muted_foreground))
+}
+
+/// A toggleable bordered pill/choice button (Settings radio choices, Draft toggle).
+pub fn toggle_button(
+    label: impl Into<SharedString>,
+    id: impl AsRef<str>,
+    role: Option<AccessibilityRole>,
+    active: impl Fn() -> bool + Clone + 'static,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let label: SharedString = label.into();
+    let (selected, fill, edge) = (active.clone(), active.clone(), active);
+    button()
+        .on_press(on_press)
+        .selected(move || selected())
+        .role(role)
+        .test_id(id.as_ref())
+        .accessibility_label(Some(label.clone()))
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .h(px(28.0))
+        .px_3()
+        .rounded(move || theme().radius)
+        .bg(move || if fill() { theme().accent } else { theme().background })
+        .border_1()
+        .border_color(move || if edge() { theme().ring } else { theme().border })
+        .hover(|s| s.bg(theme().accent))
+        .active(|s| s.opacity(0.78))
+        .focus_visible(|s| s.border_color(theme().ring))
+        .child(text(label).text_xs().text_color(move || theme().foreground))
+}
+
+/// A quiet tab button with a bottom primary indicator while active.
+pub fn tab_button(
+    label: impl Into<SharedString>,
+    id: impl AsRef<str>,
+    active: impl Fn() -> bool + Clone + 'static,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let label: SharedString = label.into();
+    let (selected, line, fg) = (active.clone(), active.clone(), active);
+    button()
+        .on_press(on_press)
+        .selected(move || selected())
+        .role(Some(AccessibilityRole::Tab))
+        .test_id(id.as_ref())
+        .accessibility_label(Some(label.clone()))
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .h(px(28.0))
+        .px_2()
+        .border_b(move || if line() { px(2.0) } else { px(0.0) })
+        .border_color(move || theme().primary)
+        .hover(|s| s.bg(theme().accent))
+        .active(|s| s.opacity(0.8))
+        .focus_visible(|s| s.border_color(theme().ring))
+        .child(text(label).text_xs().text_color(move || if fg() { theme().foreground } else { theme().muted_foreground }))
 }

@@ -135,15 +135,78 @@ pub fn scan(site: &Site) -> Vec<Post> {
 
 /// Every tag the posts use, the most used first.
 pub fn tags(posts: &[Post]) -> Vec<(String, usize)> {
+    counted(posts.iter().flat_map(|p| &p.tags))
+}
+
+/// Every category the posts use, the most used first.
+pub fn categories(posts: &[Post]) -> Vec<(String, usize)> {
+    counted(posts.iter().flat_map(|p| &p.categories))
+}
+
+/// Each of `terms` with how often it comes, the most first.
+fn counted<'a>(terms: impl Iterator<Item = &'a String>) -> Vec<(String, usize)> {
     let mut counts: HashMap<&str, usize> = HashMap::new();
-    for post in posts {
-        for tag in &post.tags {
-            *counts.entry(tag.as_str()).or_default() += 1;
-        }
+    for term in terms {
+        *counts.entry(term.as_str()).or_default() += 1;
     }
     let mut list: Vec<(String, usize)> = counts.into_iter().map(|(t, n)| (t.to_owned(), n)).collect();
     list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())));
     list
+}
+
+/// A list field's text (terms with commas between) split for completion:
+/// the text before the last term, and that term.
+fn split_last(typed: &str) -> (&str, &str) {
+    let start = typed.rfind(',').map_or(0, |at| at + 1);
+    let lead = typed[start..].len() - typed[start..].trim_start().len();
+    let (before, last) = typed.split_at(start + lead);
+    (before, last.trim_end())
+}
+
+fn same(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
+/// The term being typed at the end of `typed`: empty after a comma, or
+/// when the last term is one of `known` already.
+pub fn partial<'a>(known: &[(String, usize)], typed: &'a str) -> &'a str {
+    let (_, last) = split_last(typed);
+    if known.iter().any(|(t, _)| same(t, last)) { "" } else { last }
+}
+
+/// The terms of `known` (the most used first) to offer while `typed` is
+/// written: those it lacks, narrowed to the ones holding the term being
+/// typed, those starting with it first. While a term is being typed, the
+/// first is what Tab puts in its place.
+pub fn suggest(known: &[(String, usize)], typed: &str) -> Vec<(String, usize)> {
+    let partial = partial(known, typed).to_lowercase();
+    let done: Vec<&str> = typed.split(',').map(str::trim).filter(|t| !t.is_empty()).collect();
+    let mut found: Vec<(String, usize)> = known
+        .iter()
+        .filter(|(t, _)| !done.iter().any(|d| same(d, t)) && t.to_lowercase().contains(&partial))
+        .cloned()
+        .collect();
+    // Stable: the most used first among those starting with it, then the rest.
+    found.sort_by_key(|(t, _)| !t.to_lowercase().starts_with(&partial));
+    found
+}
+
+/// `typed` with `term` in place of the term being typed (after the others
+/// when none is), and a comma to go on: what Tab or a press on a
+/// suggestion makes of the field.
+pub fn complete(known: &[(String, usize)], typed: &str, term: &str) -> String {
+    let head = if partial(known, typed).is_empty() {
+        let kept = typed.trim_end();
+        match kept {
+            "" => String::new(),
+            k if k.ends_with(',') => format!("{k} "),
+            k => format!("{k}, "),
+        }
+    } else {
+        let (before, _) = split_last(typed);
+        if before.is_empty() || before.ends_with(' ') { before.to_owned() } else { format!("{before} ") }
+    };
+    format!("{head}{term}, ")
 }
 
 /// Whether `post` is one `filter` asks for: words in its title, `#tag`
@@ -198,5 +261,27 @@ mod tests {
         assert_eq!(rest, "body\n");
         assert!(split_front_matter("---\nunclosed\n").is_none());
         assert!(split_front_matter("# no").is_none());
+    }
+
+    #[test]
+    fn list_fields_complete_the_term_being_typed() {
+        let known: Vec<(String, usize)> = [("rust", 3), ("go", 2), ("Golang", 1), ("中文", 1)].map(|(t, n)| (t.to_owned(), n)).to_vec();
+        let names = |list: Vec<(String, usize)>| list.into_iter().map(|(t, _)| t).collect::<Vec<_>>();
+        // Starting with the term first, then holding it; none it has.
+        assert_eq!(names(suggest(&known, "rust, g")), ["go", "Golang"]);
+        assert_eq!(names(suggest(&known, "rust, LAN")), ["Golang"]);
+        assert_eq!(complete(&known, "rust, g", "go"), "rust, go, ");
+        assert_eq!(complete(&known, "rust,g", "go"), "rust, go, ");
+        assert_eq!(complete(&known, "g", "go"), "go, ");
+        assert_eq!(complete(&known, "中", "中文"), "中文, ");
+        // A known term is done: nothing is being typed, and a pick goes after it.
+        assert_eq!(partial(&known, "rust"), "");
+        assert_eq!(names(suggest(&known, "rust")), ["go", "Golang", "中文"]);
+        assert_eq!(complete(&known, "rust", "go"), "rust, go, ");
+        assert_eq!(complete(&known, "rust, ", "go"), "rust, go, ");
+        assert_eq!(complete(&known, "", "go"), "go, ");
+        assert_eq!(partial(&known, "rust, "), "");
+        assert!(suggest(&known, "zz").is_empty());
+        assert_eq!(names(categories(&[])), Vec::<String>::new());
     }
 }

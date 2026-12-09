@@ -5,7 +5,9 @@
 //! caret is elsewhere it shows the formula, typeset by nsh's text view;
 //! a press on it, or the caret coming in with the arrows, shows the source
 //! to edit with the formula under it, as Typora does. The [`editing`]
-//! plugin marks the math block the caret is in.
+//! plugin marks the math block the caret is in. Front matter shows as the
+//! fields the window makes ([`super::front`]), and as its source while the
+//! caret is in it.
 
 use std::{
     collections::BTreeMap,
@@ -29,6 +31,10 @@ use crate::markdown::{RAW_BLOCK, raw_kind};
 
 /// The class the math block the caret is in gets.
 const EDITING: &str = "marknext-editing ring-1 ring-border";
+
+/// The look of front matter's source while it is edited as text: the
+/// block itself has none, as its fields are part of the page.
+const FRONT_MATTER_SOURCE: &str = "px-4 py-3 rounded-md bg-(--code) font-mono text-sm leading-6 text-muted-foreground";
 
 /// The URL an image's `src` shows, for the document as it is when asked.
 pub type Resolve = Arc<dyn Fn(&str) -> String + Send + Sync>;
@@ -86,20 +92,41 @@ struct ImageView {
 }
 
 impl NodeView for ImageView {
-    fn create(&self, _: &NodeViewCx, node: &Node) -> AnyElement {
-        let attrs = node.attrs();
-        let src = attrs.get("src").and_then(Value::as_str).unwrap_or_default();
-        let alt = attrs.get("alt").and_then(Value::as_str).unwrap_or_default().to_owned();
-        let url = (self.resolve)(src);
+    fn create(&self, cx: &NodeViewCx, _: &Node) -> AnyElement {
+        let current = cx.node();
+        let resolve = self.resolve.clone();
+        let meta = computed(move || {
+            let node = current.get();
+            let attrs = node.attrs();
+            let src = attrs.get("src").and_then(Value::as_str).unwrap_or_default().to_owned();
+            let alt = attrs.get("alt").and_then(Value::as_str).unwrap_or_default().to_owned();
+            let url = resolve(&src);
+            (src, alt, url)
+        });
         let natural = signal(None::<(f32, f32)>);
         let failed = signal(false);
-        if !src.is_empty() {
-            let url = url.clone();
-            spawn(async move {
-                match image_size(url).await {
-                    Ok(size) => natural.set(Some((size.width.0 as f32, size.height.0 as f32))),
-                    Err(_) => failed.set(true),
+        let generation = std::rc::Rc::new(std::cell::Cell::new(0u64));
+        {
+            let generation = generation.clone();
+            effect(move || {
+                let (src, _, url) = meta.get();
+                let next_gen = generation.get() + 1;
+                generation.set(next_gen);
+                natural.set(None);
+                failed.set(false);
+                if src.is_empty() {
+                    return;
                 }
+                let generation = generation.clone();
+                spawn(async move {
+                    match image_size(url).await {
+                        Ok(size) if generation.get() == next_gen => {
+                            natural.set(Some((size.width.0 as f32, size.height.0 as f32)));
+                        }
+                        Err(_) if generation.get() == next_gen => failed.set(true),
+                        _ => {}
+                    }
+                });
             });
         }
         // Its own size, narrowed to the text column's width (which can be
@@ -108,19 +135,33 @@ impl NodeView for ImageView {
             Some((w, h)) if w > 0.0 && h > 0.0 => (w, w / h),
             _ => (0.0, 1.0),
         };
-        let missing = format!("Image not found: {src}");
         view()
             .child(
-                image(url)
-                    .label(alt)
+                image(move || meta.with(|m| m.2.clone()))
+                    .label(move || meta.with(|m| m.1.clone()))
                     .w(move || px(size().0))
                     .max_w(relative(1.0))
                     .aspect_ratio(move || size().1),
             )
             .child(when(failed, move || {
-                text(missing.clone()).text_xs().px_2().py_1().text_color(move || nsh_base::theme().muted_foreground)
+                view()
+                    .flex_row()
+                    .items_center()
+                    .px_2()
+                    .py_1()
+                    .rounded(move || nsh_base::theme().radius)
+                    .bg(move || nsh_base::theme().muted)
+                    .child(
+                        text(move || meta.with(|m| format!("Image not found: {}", m.0)))
+                            .text_xs()
+                            .text_color(move || nsh_base::theme().muted_foreground),
+                    )
             }))
             .into_element()
+    }
+
+    fn update(&self, _: &Node, _: &[Decoration]) -> bool {
+        true
     }
 }
 
@@ -187,6 +228,16 @@ impl NodeView for RawView {
             session.focus();
         };
         let muted = move || nsh_base::theme().muted_foreground;
+        // Front matter is its fields, from the window ([`super::front`]);
+        // its source shows, as code, only while the caret is in it.
+        if shown_kind == raw_kind::FRONT_MATTER
+            && let Some(form) = super::front::form(cx)
+        {
+            return view()
+                .child(source.app_class(move || SharedString::from(if editing() { FRONT_MATTER_SOURCE } else { "hidden" })))
+                .child(view().app_class(move || SharedString::from(if editing() { "hidden" } else { "" })).child(form))
+                .into_element();
+        }
         let folded: AnyElement = match shown_kind.as_str() {
             raw_kind::FRONT_MATTER => view()
                 .flex_row()
@@ -215,9 +266,10 @@ impl NodeView for RawView {
         // Math shows its formula under the source being edited; the others
         // show either.
         let math = shown_kind == raw_kind::MATH;
+        let shown_as = if shown_kind == raw_kind::FRONT_MATTER { FRONT_MATTER_SOURCE } else { "" };
         view()
             .gap_2()
-            .child(source.app_class(move || SharedString::from(if editing() { "" } else { "hidden" })))
+            .child(source.app_class(move || SharedString::from(if editing() { shown_as } else { "hidden" })))
             .child(view().app_class(move || SharedString::from(if math || !editing() { "" } else { "hidden" })).child(folded))
             .into_element()
     }

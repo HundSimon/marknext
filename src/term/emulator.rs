@@ -22,23 +22,24 @@ const SYNC_LIMIT: usize = 4 * 1024 * 1024;
 const SEQUENCE_LIMIT: usize = 64;
 
 /// Colors to report, as 8-bit RGB.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Palette {
     pub foreground: [u8; 3],
     pub background: [u8; 3],
     pub cursor: [u8; 3],
 }
 
-/// What the app reads from a running terminal.
+/// What the app reads from and updates on a running terminal.
 #[derive(Debug, Clone, Default)]
 pub struct Shared {
     /// The program turned bracketed paste on.
     pub bracketed_paste: Rc<Cell<bool>>,
+    /// Live colors answered to OSC 10/11/12 queries (updated on theme change).
+    pub palette: Rc<Cell<Palette>>,
 }
 
 pub struct AgentEmulator {
     inner: VtEmulator,
-    palette: Palette,
     shared: Shared,
     /// An escape sequence cut off at the end of the last chunk.
     partial: Vec<u8>,
@@ -54,7 +55,8 @@ fn hex(c: u8) -> String {
 
 impl AgentEmulator {
     pub fn new(size: TerminalSize, scrollback: usize, palette: Palette, shared: Shared) -> AgentEmulator {
-        AgentEmulator { inner: VtEmulator::new(size, scrollback), palette, shared, partial: Vec::new(), held: None, replies: Vec::new() }
+        shared.palette.set(palette);
+        AgentEmulator { inner: VtEmulator::new(size, scrollback), shared, partial: Vec::new(), held: None, replies: Vec::new() }
     }
 
     fn pass(&mut self, bytes: &[u8]) {
@@ -83,10 +85,11 @@ impl AgentEmulator {
     }
 
     fn color_reply(&self, which: u8, terminator: &[u8]) -> Vec<u8> {
+        let palette = self.shared.palette.get();
         let [r, g, b] = match which {
-            10 => self.palette.foreground,
-            11 => self.palette.background,
-            _ => self.palette.cursor,
+            10 => palette.foreground,
+            11 => palette.background,
+            _ => palette.cursor,
         };
         let mut reply = format!("\x1b]{which};rgb:{}/{}/{}", hex(r), hex(g), hex(b)).into_bytes();
         reply.extend_from_slice(terminator);
@@ -300,5 +303,15 @@ mod tests {
         assert_eq!(screen(&e), "before");
         e.feed(b" frame\x1b[?2026l");
         assert_eq!(screen(&e), "before\nhalf frame");
+    }
+
+    #[test]
+    fn live_palette_updates_reach_subsequent_color_queries() {
+        let (mut e, shared) = emulator();
+        e.feed(b"\x1b]11;?\x07");
+        assert_eq!(replies(&mut e), vec!["\x1b]11;rgb:1a1a/1b1b/1c1c\x07"]);
+        shared.palette.set(Palette { foreground: [0x11, 0x22, 0x33], background: [0xfa, 0xfb, 0xfc], cursor: [0x00, 0x00, 0x00] });
+        e.feed(b"\x1b]11;?\x07\x1b]10;?\x07");
+        assert_eq!(replies(&mut e), vec!["\x1b]11;rgb:fafa/fbfb/fcfc\x07", "\x1b]10;rgb:1111/2222/3333\x07"]);
     }
 }

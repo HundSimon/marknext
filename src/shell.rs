@@ -4,7 +4,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
     time::Duration,
@@ -44,6 +44,10 @@ use crate::{
 
 /// How long after the last edit the document is written.
 const AUTOSAVE_DELAY: Duration = Duration::from_secs(1);
+/// How long after typing word count and outline catch up.
+const STATS_DELAY: Duration = Duration::from_millis(200);
+/// How long session-file writes coalesce after UI adjustments.
+const SESSION_DELAY: Duration = Duration::from_millis(400);
 /// How often the file is looked at for changes by other programs.
 const WATCH_PERIOD: Duration = Duration::from_millis(400);
 /// How long blocks another program changed stay highlighted.
@@ -169,6 +173,8 @@ struct Ctx {
     query: Signal<String>,
     /// The folder the file tree, quick open and search look in.
     workspace: Signal<Option<PathBuf>>,
+    /// Cached blog site detected for `workspace` (avoiding per-keystroke disk probes).
+    workspace_site: Rc<RefCell<Option<crate::blog::Site>>>,
     /// Its Markdown files, relative to it.
     files: Signal<Vec<PathBuf>>,
     sidebar: Signal<Option<Sidebar>>,
@@ -178,7 +184,7 @@ struct Ctx {
     outline: Signal<Vec<Heading>>,
     /// The file tree's expanded folders.
     expanded: Signal<Vec<SharedString>>,
-    /// The outline's collapsed headings.
+    /// The outline's collapsed headings (stable structural keys).
     collapsed: Signal<Vec<SharedString>>,
     /// The file tree's selected row.
     tree_selected: Signal<Option<SharedString>>,
@@ -191,12 +197,16 @@ struct Ctx {
     session_file: Option<PathBuf>,
     /// The session as last written, to write it only when it changed.
     remembered: Rc<RefCell<String>>,
+    /// Coalesced background write timer for `session.json`.
+    session_timer: Rc<RefCell<Option<Spawned<()>>>>,
     /// The Markdown around the caret, for the status line.
     hint: Signal<String>,
     source_ref: ComponentRef<nsh_base::Editor>,
     recent: Rc<RefCell<Recent>>,
     draft: Draft,
     autosave: Rc<RefCell<Option<Spawned<()>>>>,
+    /// Debounced timer for word count and outline updates while typing.
+    stats_timer: Rc<RefCell<Option<Spawned<()>>>>,
     /// Where `settings.json` and `keymap.json` are.
     config_dir: Option<PathBuf>,
     /// The settings dialog shows.
@@ -205,6 +215,10 @@ struct Ctx {
     appearance: Signal<Appearance>,
     /// The runner AI actions use, by name; `None` is the first installed.
     ai_runner: Signal<Option<String>>,
+    /// Cached names of agent profiles currently available on PATH.
+    agent_available: Signal<Vec<String>>,
+    /// Cached `(name, installed)` status of configured AI runners.
+    runner_available: Signal<Vec<(String, bool)>>,
     /// The blog the document (or the open folder) is in.
     site: Signal<Option<crate::blog::Site>>,
     /// Its posts, the newest first.
@@ -214,12 +228,10 @@ struct Ctx {
     posts_ref: ComponentRef<nsh_base::Tree>,
     /// The shortcodes Insert Shortcode lists.
     shortcodes: Rc<RefCell<Vec<crate::blog::shortcodes::Shortcode>>>,
-    /// The document has front matter.
-    fm_present: Signal<bool>,
-    /// The front matter fields show (else their header alone).
-    fm_open: Signal<bool>,
     /// Changed to make the fields again from the document.
     fm_mount: Signal<u64>,
+    /// Last front matter AST node observed, for O(1) pointer-equality skips.
+    fm_node: Rc<RefCell<Option<nsh_base::rich_editor::model::Node>>>,
     /// The front matter the fields last showed or wrote.
     fm_seen: Rc<RefCell<String>>,
     /// The words and reading time, for the status line.
@@ -234,9 +246,21 @@ impl Ctx {
     }
 
     fn refresh(&self) {
-        self.title.set(self.document.title());
-        self.dirty.set(self.document.is_dirty());
-        self.conflict.set(self.document.has_conflict());
+        if let Some(pending) = self.stats_timer.borrow_mut().take() {
+            pending.cancel();
+        }
+        let title = self.document.title();
+        if title != self.title.get_untracked() {
+            self.title.set(title);
+        }
+        let dirty = self.document.is_dirty();
+        if dirty != self.dirty.get_untracked() {
+            self.dirty.set(dirty);
+        }
+        let conflict = self.document.has_conflict();
+        if conflict != self.conflict.get_untracked() {
+            self.conflict.set(conflict);
+        }
         self.update_blog();
         self.update_outline();
         self.update_find_status();
@@ -258,9 +282,36 @@ impl Ctx {
         }
     }
 
-    /// Writes the session when it changed.
+    /// Re-checks configured agent profiles and AI runners on the blocking pool,
+    /// updating signals only if availability changed.
+    pub(super) fn refresh_cli_availability(&self) {
+        let profiles = (*self.panel.profiles).clone();
+        let runners = self.ai.config.borrow().runners.clone();
+        let (agent_available, runner_available) = (self.agent_available, self.runner_available);
+        self.ai.owner.run(|| {
+            spawn(async move {
+                let found = blocking(move || {
+                    let agents: Vec<String> = profiles.iter().filter(|p| p.available()).map(|p| p.name.clone()).collect();
+                    let runners: Vec<(String, bool)> = runners.iter().map(|r| (r.name.clone(), r.available())).collect();
+                    (agents, runners)
+                })
+                .await;
+                if let Ok((agents, runners)) = found {
+                    if agents != agent_available.get_untracked() {
+                        agent_available.set(agents);
+                    }
+                    if runners != runner_available.get_untracked() {
+                        runner_available.set(runners);
+                    }
+                }
+            });
+        });
+    }
+
+    /// Writes the session off the UI thread when it changed, coalescing rapid
+    /// UI adjustments (column width, font size, sidebar switches).
     fn remember(&self) {
-        let Some(file) = &self.session_file else { return };
+        let Some(file) = self.session_file.clone() else { return };
         let state = self.document.session.state();
         let session = Session {
             workspace: self.workspace.get_untracked(),
@@ -273,10 +324,22 @@ impl Ctx {
                 .filter(|s| *s as f32 != ui::AGENT_TEXT_SIZE),
         };
         let json = session.to_json();
-        if *self.remembered.borrow() != json {
-            session.save(file);
-            *self.remembered.borrow_mut() = json;
+        if *self.remembered.borrow() == json {
+            return;
         }
+        *self.remembered.borrow_mut() = json.clone();
+        if let Some(previous) = self.session_timer.borrow_mut().take() {
+            previous.cancel();
+        }
+        let owner = self.ai.owner;
+        let task = set_timeout(SESSION_DELAY, move || {
+            owner.run(|| {
+                spawn(async move {
+                    let _ = blocking(move || Session::save_json(&file, &json)).await;
+                });
+            });
+        });
+        *self.session_timer.borrow_mut() = Some(task);
     }
 
     fn set_column_width(&self, width: f32) {
@@ -293,11 +356,12 @@ impl Ctx {
 
     fn open_palette(&self, mode: PaletteMode) {
         self.query.set(String::new());
-        if mode == PaletteMode::Search {
-            self.hits.set(Vec::new());
-        }
-        if mode == PaletteMode::Files {
-            self.index_files();
+        match mode {
+            PaletteMode::Search => self.hits.set(Vec::new()),
+            PaletteMode::Files => self.index_files(),
+            PaletteMode::Headings => self.update_outline(),
+            PaletteMode::Commands | PaletteMode::Agents => self.refresh_cli_availability(),
+            _ => {}
         }
         self.palette.set(Some(mode));
     }
@@ -306,6 +370,7 @@ impl Ctx {
     fn set_workspace(&self, root: Option<PathBuf>) {
         if self.workspace.get_untracked() != root {
             *self.panel.cwd.borrow_mut() = root.clone().or_else(|| folder_of(self.document.path()));
+            *self.workspace_site.borrow_mut() = root.as_deref().and_then(crate::blog::Site::of);
             self.workspace.set(root);
             self.expanded.set(Vec::new());
             self.files.set(Vec::new());
@@ -394,8 +459,10 @@ impl Ctx {
     }
 
     fn show_sidebar(&self, what: Sidebar) {
-        if what == Sidebar::Files {
-            self.index_files();
+        match what {
+            Sidebar::Files => self.index_files(),
+            Sidebar::Outline => self.update_outline(),
+            Sidebar::Posts => {}
         }
         self.sidebar.set(Some(what));
         self.remember();
@@ -929,13 +996,30 @@ impl Ctx {
         }
     }
 
-    /// Called after every edit: writes the document a moment later.
+    /// Called after every edit: keeps lightweight state immediate, debounces
+    /// full-document stats (word count, outline), and autosaves a moment later.
     fn edited(&self) {
-        self.dirty.set(self.document.is_dirty() || self.source_mode.get_untracked());
-        self.update_outline();
-        self.update_find_status();
-        if !self.source_mode.get_untracked() {
-            self.update_blog();
+        let in_source = self.source_mode.get_untracked();
+        let dirty = in_source || self.document.is_dirty();
+        if dirty != self.dirty.get_untracked() {
+            self.dirty.set(dirty);
+        }
+        if self.find.open.get_untracked() {
+            self.update_find_status();
+        }
+        if !in_source {
+            self.sync_front_matter();
+            if let Some(previous) = self.stats_timer.borrow_mut().take() {
+                previous.cancel();
+            }
+            let ctx = self.clone();
+            let stats = set_timeout(STATS_DELAY, move || {
+                ctx.count_words();
+                if ctx.sidebar.get_untracked() == Some(Sidebar::Outline) {
+                    ctx.update_outline();
+                }
+            });
+            *self.stats_timer.borrow_mut() = Some(stats);
         }
         if let Some(previous) = self.autosave.borrow_mut().take() {
             previous.cancel();
@@ -1283,16 +1367,15 @@ fn find_field() -> nsh_base::Input {
 }
 
 /// A quiet button of the find bar that runs command `id`.
-fn find_button(ctx: &Ctx, label: &'static str, id: &'static str) -> impl IntoElement {
+fn find_button(
+    ctx: &Ctx,
+    label: &'static str,
+    a11y: &'static str,
+    id: &'static str,
+    disabled: impl Fn() -> bool + 'static,
+) -> impl IntoElement {
     let ctx = ctx.clone();
-    view()
-        .px_2()
-        .h(px(28.0))
-        .justify_center()
-        .rounded(move || theme().radius)
-        .test_id(id)
-        .on_press(move |_: &PressEvent| ctx.run(id))
-        .child(text(label).text_xs().text_color(move || theme().muted_foreground))
+    ui::quiet_button(label, id, a11y, disabled, move || ctx.run(id))
 }
 
 fn bind(ctx: &Ctx, bindings: &[Binding], region: Region) {
@@ -1313,13 +1396,11 @@ pub fn shell() -> impl IntoElement {
     ui::install_theme();
     let args = crate::startup::args();
     let session_file = data_dir().map(|d| d.join("session.json"));
-    // A folder on the command line opens it; no argument opens the last
-    // session's workspace and file.
+    // Load session.json once: column width and agent text size always carry
+    // over; workspace, file, cursor, and sidebar restore only with no file arg.
     let folder_arg = args.file.clone().filter(|p| p.is_dir());
-    let restored = match (&args.file, &session_file) {
-        (None, Some(file)) => Session::load(file),
-        _ => Session::default(),
-    };
+    let saved_session = session_file.as_deref().map(Session::load).unwrap_or_default();
+    let restored = if args.file.is_none() { saved_session.clone() } else { Session::default() };
     let file = args.file.clone().filter(|p| !p.is_dir()).or_else(|| restored.file.clone().filter(|f| f.is_file()));
     let document = match file.map(Document::open) {
         Some(Ok(doc)) => doc,
@@ -1364,11 +1445,15 @@ pub fn shell() -> impl IntoElement {
     let (profiles, profile_problems) = profiles::load(settings_value.as_ref());
     let (ai_config, ai_problems) = actions::load(settings_value.as_ref());
     let (publish_command, publish_problem) = crate::blog::publish_command(settings_value.as_ref());
+    let initial_agents: Vec<String> = profiles.iter().filter(|p| p.available()).map(|p| p.name.clone()).collect();
+    let initial_runners: Vec<(String, bool)> = ai_config.runners.iter().map(|r| (r.name.clone(), r.available())).collect();
     // Kept from the last run even when a file was asked for.
-    let agent_text_size = session_file
-        .as_deref()
-        .and_then(|f| Session::load(f).agent_text_size)
+    let agent_text_size = saved_session
+        .agent_text_size
         .map_or(ui::AGENT_TEXT_SIZE, |s| (s as f32).clamp(ui::AGENT_TEXT_MIN, ui::AGENT_TEXT_MAX));
+    let column_width = saved_session
+        .column_width
+        .map_or(ui::COLUMN_WIDTH, |w| (w as f32).clamp(ui::COLUMN_MIN, ui::COLUMN_MAX));
     let panel = Panel::new(profiles, agent_text_size);
     *panel.cwd.borrow_mut() = cwd;
     let mut recent = Recent::load(data_dir().map(|d| d.join("recent.json")));
@@ -1398,12 +1483,10 @@ pub fn shell() -> impl IntoElement {
         },
         query: signal(String::new()),
         workspace: signal(None),
+        workspace_site: Rc::new(RefCell::new(None)),
         files: signal(Vec::new()),
         sidebar: signal(sidebar),
-        column_width: signal(
-            // Kept from the last run even when a file was asked for.
-            session_file.as_deref().and_then(|f| Session::load(f).column_width).map_or(ui::COLUMN_WIDTH, |w| (w as f32).clamp(ui::COLUMN_MIN, ui::COLUMN_MAX)),
-        ),
+        column_width: signal(column_width),
         sidebar_focused: signal(false),
         outline: signal(Vec::new()),
         expanded: signal(Vec::new()),
@@ -1423,23 +1506,26 @@ pub fn shell() -> impl IntoElement {
         search_gen: Rc::new(Cell::new(0)),
         session_file,
         remembered: Rc::new(RefCell::new(String::new())),
+        session_timer: Rc::new(RefCell::new(None)),
         hint: signal(String::new()),
         source_ref: component_ref::<nsh_base::Editor>(),
         recent: Rc::new(RefCell::new(recent)),
         draft,
         autosave: Rc::new(RefCell::new(None)),
+        stats_timer: Rc::new(RefCell::new(None)),
         config_dir: config_dir.clone(),
         settings_open: signal(false),
         appearance: signal(appearance),
         ai_runner: signal(ai_config.chosen.clone()),
+        agent_available: signal(initial_agents),
+        runner_available: signal(initial_runners),
         site: signal(None),
         posts: signal(Vec::new()),
         post_filter: signal(String::new()),
         posts_ref: component_ref::<nsh_base::Tree>(),
         shortcodes: Rc::new(RefCell::new(Vec::new())),
-        fm_present: signal(false),
-        fm_open: signal(true),
         fm_mount: signal(0),
+        fm_node: Rc::new(RefCell::new(None)),
         fm_seen: Rc::new(RefCell::new(String::new())),
         words: signal(String::new()),
         publish_command: Rc::new(publish_command),
@@ -1505,6 +1591,9 @@ pub fn shell() -> impl IntoElement {
                 .on_selection_change(move |_: &RichEditorSelection| on_select.update_hint())
                 .classes(ui::document_classes())
                 .placeholder("Start writing")
+                // Screen readers' name for it; tests type into it by it, as
+                // the post's fields are inputs inside it too.
+                .accessibility_label("Document")
                 .test_id("document")
                 .on_focus(move || document_focused.set(true))
                 .on_blur(move || document_focused.set(false))
@@ -1557,15 +1646,17 @@ pub fn shell() -> impl IntoElement {
             let pending = ctx.ai.pending.borrow();
             let Some(p) = pending.as_ref().filter(|p| p.id == id) else { return view().into_element() };
             let (output, state, title) = (p.run.output, p.run.state, p.title.clone());
-            let hint = match p.mode {
-                Mode::Replace => "Enter replaces the text · Alt+Enter puts it below · Escape discards",
-                Mode::Below => "Enter puts it below · Alt+Enter replaces the text · Escape discards",
+            let (primary_label, secondary_label, hint) = match p.mode {
+                Mode::Replace => ("Replace", "Insert below", "Enter replaces · Alt+Enter inserts below · Esc discards"),
+                Mode::Below => ("Insert below", "Replace", "Enter inserts below · Alt+Enter replaces · Esc discards"),
             };
             let status = move || match state.get() {
                 RunState::Running => "Writing…".to_owned(),
                 RunState::Done => "Done".to_owned(),
                 RunState::Failed(e) => format!("Failed: {e}"),
             };
+            let not_done = move || state.with(|s| !matches!(s, RunState::Done));
+            let (apply_main, apply_other, cancel) = (ctx.clone(), ctx.clone(), ctx.clone());
             let mut options = MarkdownOptions::default();
             options.streaming = true;
             view()
@@ -1578,22 +1669,34 @@ pub fn shell() -> impl IntoElement {
                 .child(
                     view()
                         .flex_row()
+                        .items_center()
                         .gap_3()
-                        .child(text(title).text_xs().flex_1().text_color(move || theme().muted_foreground))
-                        .child(text(status).test_id("ai-status").text_xs().text_color(move || theme().muted_foreground)),
+                        .child(text(title).text_xs().flex_1().truncate().text_color(move || theme().muted_foreground))
+                        .child(text(status).test_id("ai-status").text_xs().flex_shrink_0().text_color(move || theme().muted_foreground)),
                 )
                 .child(
                     scroll().max_h(px(280.0)).child(
                         text_view()
-                            .markdown(move || Some(SharedString::from(output.get())))
+                            .markdown(move || output.with(|text| Some(SharedString::from(text.to_owned()))))
                             .options(options)
                             .classes(ui::reply_classes()),
                     ),
                 )
-                .child(text(hint).text_xs().text_color(move || theme().muted_foreground))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(text(hint).text_xs().flex_1().truncate().text_color(move || theme().muted_foreground))
+                        .child(ui::quiet_button("Discard", "ai::Cancel", "Discard AI reply", || false, move || cancel.run("ai::Cancel")))
+                        .child(ui::push_button(secondary_label, "ai::ApplyOther", false, not_done, move || apply_other.run("ai::ApplyOther")))
+                        .child(ui::push_button(primary_label, "ai::Apply", true, not_done, move || apply_main.run("ai::Apply"))),
+                )
                 .into_element()
         }
     };
+    // Front matter shows as the post's fields, in the page.
+    crate::doc::front::set_form(Some(blog::front_matter_form(&ctx)));
     // While a reply shows, Enter, Alt+Enter and Escape in the document
     // are its keys.
     {
@@ -1644,41 +1747,46 @@ pub fn shell() -> impl IntoElement {
         })));
     }
 
-    // The profiles whose programs are installed, as palette items.
+    // The profiles whose programs are installed (cached off the hot path),
+    // as palette items.
     let agent_items = {
-        let profiles = ctx.panel.profiles.clone();
+        let available = ctx.agent_available;
         move |prefix: &'static str, group: &'static str| {
-            profiles
-                .iter()
-                .filter(|p| p.available())
-                .map(move |p| CommandItem::new(format!("agent:new:{}", p.name), format!("{prefix}{}", p.name)).group(group))
-                .collect::<Vec<_>>()
+            available
+                .get()
                 .into_iter()
+                .map(move |name| CommandItem::new(format!("agent:new:{name}"), format!("{prefix}{name}")).group(group))
+                .collect::<Vec<_>>()
         }
     };
     let palette = {
         let ctx = ctx.clone();
         move || {
             let mode = ctx.palette.get_untracked().unwrap_or(PaletteMode::Commands);
-            let items: Vec<CommandItem> = match mode {
-                PaletteMode::Commands => COMMANDS
-                    .iter()
-                    .map(|c| {
-                        let item = CommandItem::new(c.id, c.label).group(c.group);
-                        match commands::shortcut(&bindings, c.id) {
-                            Some(keys) => item.shortcut(keys.to_owned()),
-                            None => item,
-                        }
-                    })
-                    .chain(agent_items("Start ", "Agent"))
-                    .chain(ctx.ai.config.borrow().actions.iter().map(|a| CommandItem::new(format!("ai:action:{}", a.name), format!("AI: {}", a.name)).group("AI")))
-                    .collect(),
-                PaletteMode::Agents => agent_items("", "Start in a new tab").collect(),
-                PaletteMode::Shortcodes => ctx.blog_items(mode),
-                PaletteMode::Ask | PaletteMode::Files | PaletteMode::Headings | PaletteMode::Search | PaletteMode::NewPost | PaletteMode::LinkPost => {
-                    Vec::new()
+            let command_items = {
+                let bindings = bindings.clone();
+                let agent_items = agent_items.clone();
+                let actions = ctx.ai.config.borrow().actions.clone();
+                move || {
+                    COMMANDS
+                        .iter()
+                        .map(|c| {
+                            let item = CommandItem::new(c.id, c.label).group(c.group);
+                            match commands::shortcut(&bindings, c.id) {
+                                Some(keys) => item.shortcut(keys.to_owned()),
+                                None => item,
+                            }
+                        })
+                        .chain(agent_items("Start ", "Agent"))
+                        .chain(actions.iter().map(|a| CommandItem::new(format!("ai:action:{}", a.name), format!("AI: {}", a.name)).group("AI")))
+                        .collect::<Vec<_>>()
                 }
             };
+            let agents_only = {
+                let agent_items = agent_items.clone();
+                move || agent_items("", "Start in a new tab")
+            };
+            let shortcodes_items = if mode == PaletteMode::Shortcodes { ctx.blog_items(mode) } else { Vec::new() };
             let placeholder = match mode {
                 PaletteMode::Commands => "Type a command",
                 PaletteMode::Files => "Go to a file by name",
@@ -1714,63 +1822,78 @@ pub fn shell() -> impl IntoElement {
                     items
                 }
             };
-            // Recent files first, then the workspace's, ranked by the query.
-            let file_items = {
-                let ctx = ctx.clone();
-                move || {
-                    let query = ctx.query.get();
-                    // Recent files are kept canonical: compare them with
-                    // the canonical folder.
-                    let root = ctx.workspace.get().map(|r| crate::platform::canonical(&r));
-                    let files = ctx.files.get();
+            // Recent files first, then the workspace's. Candidates are memoized
+            // on (workspace, files) so typing into Quick Open does zero stat()
+            // or canonicalize() syscalls and zero HashSet rebuilds per keystroke.
+            let file_candidates = if mode == PaletteMode::Files {
+                let recent_existing: Vec<PathBuf> = ctx.recent.borrow().paths.iter().filter(|p| p.is_file()).cloned().collect();
+                let (workspace, files) = (ctx.workspace, ctx.files);
+                Some(computed(move || {
+                    let root = workspace.get().map(|r| crate::platform::canonical(&r));
                     let mut seen = HashSet::new();
-                    let mut candidates: Vec<(PathBuf, String)> = Vec::new();
+                    let mut candidates: Vec<(String, String)> = Vec::new();
                     let shown = |path: &Path| match root.as_ref().and_then(|r| path.strip_prefix(r).ok()) {
                         Some(relative) => crate::platform::slashed(relative),
                         None => path.display().to_string(),
                     };
-                    for path in ctx.recent.borrow().paths.iter().filter(|p| p.is_file()) {
+                    for path in &recent_existing {
                         if seen.insert(path.clone()) {
-                            candidates.push((path.clone(), shown(path)));
+                            candidates.push((format!("open:{}", path.display()), shown(path)));
                         }
                     }
                     if let Some(root) = &root {
-                        for file in &files {
-                            let path = root.join(file);
-                            if seen.insert(path.clone()) {
-                                candidates.push((path, crate::platform::slashed(file)));
+                        files.with(|list| {
+                            for file in list {
+                                let path = root.join(file);
+                                if seen.insert(path.clone()) {
+                                    candidates.push((format!("open:{}", path.display()), crate::platform::slashed(file)));
+                                }
                             }
-                        }
+                        });
                     }
-                    fuzzy::rank(&query, candidates.iter().map(|c| c.1.as_str()))
-                        .into_iter()
-                        .take(200)
-                        .map(|i| CommandItem::new(format!("open:{}", candidates[i].0.display()), candidates[i].1.clone()))
-                        .collect::<Vec<_>>()
+                    candidates
+                }))
+            } else {
+                None
+            };
+            let file_items = {
+                let query = ctx.query;
+                move || {
+                    let Some(candidates) = file_candidates else { return Vec::new() };
+                    let q = query.get();
+                    candidates.with(|list| {
+                        fuzzy::rank(&q, list.iter().map(|c| c.1.as_str()))
+                            .into_iter()
+                            .take(200)
+                            .map(|i| CommandItem::new(list[i].0.clone(), list[i].1.clone()))
+                            .collect::<Vec<_>>()
+                    })
                 }
             };
             let heading_items = {
                 let (query, outline) = (ctx.query, ctx.outline);
                 move || {
                     let query = query.get();
-                    let headings = outline.get();
-                    fuzzy::rank(&query, headings.iter().map(|h| h.text.as_str()))
-                        .into_iter()
-                        .map(|i| {
-                            let h = &headings[i];
-                            CommandItem::new(format!("heading:{}", h.pos), format!("{} {}", "#".repeat(h.level as usize), h.text))
-                        })
-                        .collect::<Vec<_>>()
+                    outline.with(|headings| {
+                        fuzzy::rank(&query, headings.iter().map(|h| h.text.as_str()))
+                            .into_iter()
+                            .map(|i| {
+                                let h = &headings[i];
+                                CommandItem::new(format!("heading:{}", h.pos), format!("{} {}", "#".repeat(h.level as usize), h.text))
+                            })
+                            .collect::<Vec<_>>()
+                    })
                 }
             };
             let hit_items = {
                 let hits = ctx.hits;
                 move || {
-                    hits.get()
-                        .iter()
-                        .enumerate()
-                        .map(|(i, h)| CommandItem::new(format!("hit:{i}"), format!("{}:{}  {}", crate::platform::slashed(&h.path), h.line, h.text)))
-                        .collect::<Vec<_>>()
+                    hits.with(|list| {
+                        list.iter()
+                            .enumerate()
+                            .map(|(i, h)| CommandItem::new(format!("hit:{i}"), format!("{}:{}  {}", crate::platform::slashed(&h.path), h.line, h.text)))
+                            .collect::<Vec<_>>()
+                    })
                 }
             };
             let own_items = !matches!(mode, PaletteMode::Commands | PaletteMode::Agents | PaletteMode::Shortcodes);
@@ -1783,15 +1906,17 @@ pub fn shell() -> impl IntoElement {
             let (close, close_too) = (ctx.clone(), ctx.clone());
             let on_select = ctx.clone();
             dialog().animation(ModalAnimation::Fade).on_cancel(move || close.close_palette()).child(
-                view().flex_1().items_center().pt(px(80.0)).child(
+                view().flex_1().items_center().px_4().pt(px(80.0)).child(
                     command()
                         .items(move || match mode {
+                            PaletteMode::Commands => command_items(),
+                            PaletteMode::Agents => agents_only(),
+                            PaletteMode::Shortcodes => shortcodes_items.clone(),
                             PaletteMode::Ask => ask_items(),
                             PaletteMode::Files => file_items(),
                             PaletteMode::Headings => heading_items(),
                             PaletteMode::Search => hit_items(),
                             PaletteMode::NewPost | PaletteMode::LinkPost => blog_items(),
-                            _ => items.clone(),
                         })
                         .filterable(!own_items)
                         .on_query_change(move |q: &SharedString| {
@@ -1814,7 +1939,8 @@ pub fn shell() -> impl IntoElement {
                             on_select.ai.owner.run(|| on_select.run(id));
                         })
                         .on_cancel(move || close_too.close_palette())
-                        .w(px(if own_items && !ask { 640.0 } else { 520.0 }))
+                        .w_full()
+                        .max_w(px(if own_items && !ask { 640.0 } else { 520.0 }))
                         .rounded(move || theme().radius)
                         .border_1()
                         .border_color(move || theme().border)
@@ -1830,19 +1956,9 @@ pub fn shell() -> impl IntoElement {
     let banner = {
         let ctx = ctx.clone();
         move || {
-            let button = |label: &'static str, id: &'static str| {
+            let action = |label: &'static str, id: &'static str| {
                 let ctx = ctx.clone();
-                view()
-                    .px_3()
-                    .h(px(26.0))
-                    .justify_center()
-                    .rounded(move || theme().radius)
-                    .border_1()
-                    .border_color(move || theme().border)
-                    .bg(move || theme().background)
-                    .test_id(id)
-                    .on_press(move |_: &PressEvent| ctx.run(id))
-                    .child(text(label).text_xs())
+                ui::push_button(label, id, false, || false, move || ctx.run(id))
             };
             view()
                 .flex_row()
@@ -1850,15 +1966,17 @@ pub fn shell() -> impl IntoElement {
                 .gap_2()
                 .px_4()
                 .py_2()
+                .border_b_1()
+                .border_color(move || theme().border)
                 .bg(move || theme().accent)
                 .child(
                     text("The file changed on disk where you edited too. Your version stays unsaved until you choose.")
                         .text_sm()
                         .flex_1(),
                 )
-                .child(button("Compare", "doc::Compare"))
-                .child(button("Take the file's", "doc::TakeTheirs"))
-                .child(button("Keep mine", "doc::KeepMine"))
+                .child(action("Compare", "doc::Compare"))
+                .child(action("Take the file's", "doc::TakeTheirs"))
+                .child(action("Keep mine", "doc::KeepMine"))
         }
     };
     let compare_open = {
@@ -1870,8 +1988,9 @@ pub fn shell() -> impl IntoElement {
         move || {
             let (theirs, mine) = ctx.compare.get_untracked().unwrap_or_default();
             let close = ctx.compare;
+            let (take_theirs, keep_mine, close_btn) = (ctx.clone(), ctx.clone(), ctx.compare);
             dialog().animation(ModalAnimation::Fade).on_cancel(move || close.set(None)).child(
-                view().flex_1().p(px(40.0)).child(
+                view().flex_1().p(px(32.0)).child(
                     view()
                         .flex_1()
                         .rounded(move || theme().radius)
@@ -1881,10 +2000,23 @@ pub fn shell() -> impl IntoElement {
                         .child(
                             view()
                                 .flex_row()
+                                .items_center()
+                                .gap_2()
                                 .px_3()
                                 .py_2()
+                                .border_b_1()
+                                .border_color(move || theme().border)
                                 .child(text("On disk").text_xs().flex_1().text_color(move || theme().muted_foreground))
-                                .child(text("Yours (Escape closes)").text_xs().flex_1().text_color(move || theme().muted_foreground)),
+                                .child(text("Yours").text_xs().flex_1().text_color(move || theme().muted_foreground))
+                                .child(ui::push_button("Take the file's", "compare::TakeTheirs", false, || false, move || {
+                                    take_theirs.run("doc::TakeTheirs");
+                                }))
+                                .child(ui::push_button("Keep mine", "compare::KeepMine", false, || false, move || {
+                                    keep_mine.run("doc::KeepMine");
+                                }))
+                                .child(ui::quiet_button("Close", "compare::Close", "Close comparison", || false, move || {
+                                    close_btn.set(None);
+                                })),
                         )
                         .child(
                             diff_view()
@@ -1904,22 +2036,27 @@ pub fn shell() -> impl IntoElement {
         move || palette.get().is_some()
     };
 
-    // A tree row: indented by depth, a chevron on folders.
+    // A tree row: indented by depth, a chevron on folders that turns when expanded.
     let row = |entry: &TreeEntry| {
+        let chevron = if entry.folder {
+            view()
+                .w(px(12.0))
+                .items_center()
+                .justify_center()
+                .app_class("transition-transform group-aria-expanded:rotate-90")
+                .child(text("›").text_xs().text_color(move || theme().muted_foreground))
+        } else {
+            view().w(px(12.0))
+        };
         view()
             .flex_row()
             .items_center()
             .gap_1()
             .pl(px(entry.depth as f32 * 14.0))
-            .child(
-                text(if entry.folder { "›" } else { "" })
-                    .w(px(10.0))
-                    .text_xs()
-                    .text_color(move || theme().muted_foreground),
-            )
+            .child(chevron)
             .child(text(entry.label.clone()).text_sm().truncate())
     };
-    let row_class = "h-7 px-2 rounded-md justify-center selected:bg-accent focus-visible:ring-1 focus-visible:ring-ring";
+    let row_class = "group h-7 px-2 rounded-md justify-center hover:bg-accent selected:bg-accent focus-visible:ring-1 focus-visible:ring-ring";
     let files_tree = {
         let ctx = ctx.clone();
         move || {
@@ -1938,19 +2075,25 @@ pub fn shell() -> impl IntoElement {
                         })
                         .collect()
                 }
-                items(workspace::tree(&files.get()))
+                files.with(|list| items(workspace::tree(list)))
             };
-            let empty = move || {
-                let message = match (workspace.get(), files.get().is_empty()) {
-                    (None, _) => "No folder is open: Open Folder…",
-                    (Some(_), true) => "No Markdown files here",
-                    _ => "",
-                };
-                text(message).text_xs().px_3().py_2().text_color(move || theme().muted_foreground)
-            };
+            let empty_message = computed(move || match (workspace.with(Option::is_some), files.with(Vec::is_empty)) {
+                (false, _) => Some("No folder is open: Open Folder…"),
+                (true, true) => Some("No Markdown files here"),
+                _ => None,
+            });
             view()
                 .flex_1()
-                .child(dynamic(empty))
+                .child(when(
+                    move || empty_message.with(Option::is_some),
+                    move || {
+                        text(move || empty_message.get().unwrap_or_default())
+                            .text_xs()
+                            .px_3()
+                            .py_2()
+                            .text_color(move || theme().muted_foreground)
+                    },
+                ))
                 .child(
                     tree()
                         .items(items)
@@ -1980,44 +2123,65 @@ pub fn shell() -> impl IntoElement {
         let ctx = ctx.clone();
         move || {
             let (outline, collapsed) = (ctx.outline, ctx.collapsed);
-            let items = move || {
-                fn nest(headings: &[Heading], at: &mut usize, level: u8) -> Vec<TreeItem> {
-                    let mut out = Vec::new();
-                    while let Some(h) = headings.get(*at).filter(|h| h.level > level) {
-                        *at += 1;
-                        let children = nest(headings, at, h.level);
-                        out.push(TreeItem::new(format!("heading:{}", h.pos), h.text.clone()).children(children));
+            // Key each heading by structural identity `(level, occurrence, text)`
+            // rather than character offset so edits above a collapsed section
+            // never shift its ID and unexpectedly expand it.
+            let model = computed(move || {
+                outline.with(|headings| {
+                    let mut counts: HashMap<(u8, &str), usize> = HashMap::new();
+                    let mut ids: Vec<SharedString> = Vec::with_capacity(headings.len());
+                    let mut pos_by_id: HashMap<SharedString, usize> = HashMap::with_capacity(headings.len());
+                    for h in headings {
+                        let occ = counts.entry((h.level, h.text.as_str())).or_insert(0);
+                        let id = SharedString::from(format!("h:{}:{}:{}", h.level, *occ, h.text));
+                        *occ += 1;
+                        pos_by_id.insert(id.clone(), h.pos);
+                        ids.push(id);
                     }
-                    out
-                }
-                nest(&outline.get(), &mut 0, 0)
-            };
-            let all = move || outline.get().iter().map(|h| SharedString::from(format!("heading:{}", h.pos))).collect::<Vec<_>>();
+                    fn nest(headings: &[Heading], ids: &[SharedString], at: &mut usize, level: u8) -> Vec<TreeItem> {
+                        let mut out = Vec::new();
+                        while let Some(h) = headings.get(*at).filter(|h| h.level > level) {
+                            let id = ids[*at].clone();
+                            *at += 1;
+                            let children = nest(headings, ids, at, h.level);
+                            out.push(TreeItem::new(id, h.text.clone()).children(children));
+                        }
+                        out
+                    }
+                    let items = nest(headings, &ids, &mut 0, 0);
+                    (items, ids, pos_by_id)
+                })
+            });
             let (go, act) = (ctx.clone(), ctx.clone());
             view()
                 .flex_1()
-                .child(dynamic(move || {
-                    let message = if outline.get().is_empty() { "No headings" } else { "" };
-                    text(message).text_xs().px_3().py_2().text_color(move || theme().muted_foreground)
-                }))
+                .child(when(
+                    move || outline.with(Vec::is_empty),
+                    move || text("No headings").text_xs().px_3().py_2().text_color(move || theme().muted_foreground),
+                ))
                 .child(
                     tree()
-                        .items(items)
+                        .items(move || model.with(|(items, _, _)| items.clone()))
                         .expanded(move || {
-                            let collapsed = collapsed.get();
-                            Some(all().into_iter().filter(|id| !collapsed.contains(id)).collect())
+                            let hidden: HashSet<SharedString> = collapsed.with(|c| c.iter().cloned().collect());
+                            Some(model.with(|(_, ids, _)| ids.iter().filter(|id| !hidden.contains(*id)).cloned().collect()))
                         })
                         .on_expanded_change(move |ids: &Vec<SharedString>| {
-                            collapsed.set(all().into_iter().filter(|id| !ids.contains(id)).collect());
+                            let open: HashSet<&SharedString> = ids.iter().collect();
+                            collapsed.set(model.with_untracked(|(_, all, _)| all.iter().filter(|id| !open.contains(id)).cloned().collect()));
                         })
                         // Moving through the outline shows each heading;
                         // Return goes there.
                         .on_selected_change(move |id: &SharedString| {
-                            if let Some(pos) = id.strip_prefix("heading:").and_then(|p| p.parse().ok()) {
+                            if let Some(pos) = model.with_untracked(|(_, _, map)| map.get(id).copied()) {
                                 go.document.go_to_heading(pos);
                             }
                         })
-                        .on_action(move |id: &SharedString| act.run(id))
+                        .on_action(move |id: &SharedString| {
+                            if let Some(pos) = model.with_untracked(|(_, _, map)| map.get(id).copied()) {
+                                act.run(&format!("heading:{pos}"));
+                            }
+                        })
                         .item_class(row_class)
                         .render_item(row)
                         .accessibility_label("Outline")
@@ -2030,7 +2194,6 @@ pub fn shell() -> impl IntoElement {
         }
     };
     let posts_list = blog::posts_list(&ctx);
-    let fields_panel = blog::fields_panel(&ctx);
     let sidebar_view = {
         let ctx = ctx.clone();
         let area = element_ref();
@@ -2042,15 +2205,12 @@ pub fn shell() -> impl IntoElement {
             let ctx = ctx.clone();
             move |label: &'static str, what: Sidebar| {
                 let ctx = ctx.clone();
-                view()
-                    .px_2()
-                    .h(px(28.0))
-                    .justify_center()
-                    .test_id(&format!("sidebar-{}", what.name()))
-                    .on_press(move |_: &PressEvent| ctx.show_sidebar(what))
-                    .child(text(label).text_xs().text_color(move || {
-                        if shown.get() == Some(what) { theme().foreground } else { theme().muted_foreground }
-                    }))
+                ui::tab_button(
+                    label,
+                    format!("sidebar-{}", what.name()),
+                    move || shown.get() == Some(what),
+                    move || ctx.show_sidebar(what),
+                )
             }
         };
         view()
@@ -2059,16 +2219,25 @@ pub fn shell() -> impl IntoElement {
             .border_r_1()
             .border_color(move || theme().border)
             .child(
-                view().flex_row().px_2().gap_1().child(tab("Files", Sidebar::Files)).child(tab("Outline", Sidebar::Outline)).child(when(
-                    {
-                        let site = ctx.site;
-                        move || site.get().is_some()
-                    },
-                    {
-                        let tab = tab.clone();
-                        move || tab("Posts", Sidebar::Posts)
-                    },
-                )),
+                view()
+                    .flex_row()
+                    .items_center()
+                    .px_2()
+                    .gap_1()
+                    .border_b_1()
+                    .border_color(move || theme().border)
+                    .child(tab("Files", Sidebar::Files))
+                    .child(tab("Outline", Sidebar::Outline))
+                    .child(when(
+                        {
+                            let site = ctx.site;
+                            move || site.get().is_some()
+                        },
+                        {
+                            let tab = tab.clone();
+                            move || tab("Posts", Sidebar::Posts)
+                        },
+                    )),
             )
             .child(dynamic(move || match shown.get() {
                 Some(Sidebar::Outline) => untracked(&outline_tree),
@@ -2099,6 +2268,7 @@ pub fn shell() -> impl IntoElement {
                         on_key.close_find();
                     }
                 });
+            let no_matches = move || find.status.with(|(_, count)| *count == 0);
             let status = move || {
                 let (current, count) = find.status.get();
                 match (current, count) {
@@ -2126,25 +2296,29 @@ pub fn shell() -> impl IntoElement {
                     view()
                         .flex_row()
                         .items_center()
-                        .gap_2()
+                        .gap_1()
                         .child(with)
-                        .child(find_button(&ctx, "Replace", "find::ReplaceOne"))
-                        .child(find_button(&ctx, "All", "find::ReplaceAll"))
+                        .child(find_button(&ctx, "Replace", "Replace current match", "find::ReplaceOne", no_matches))
+                        .child(find_button(&ctx, "All", "Replace all matches", "find::ReplaceAll", no_matches))
                 }
             };
             view()
                 .gap_2()
                 .pt_3()
                 .pb_2()
+                .border_b_1()
+                .border_color(move || theme().border)
                 .test_id("find-bar")
                 .child(
                     view()
                         .flex_row()
                         .items_center()
-                        .gap_2()
+                        .gap_1()
                         .child(query)
-                        .child(text(status).test_id("find-status").text_xs().w(px(72.0)).text_color(move || theme().muted_foreground))
-                        .child(find_button(&ctx, "Close", "find::Close")),
+                        .child(text(status).test_id("find-status").text_xs().w(px(64.0)).text_center().text_color(move || theme().muted_foreground))
+                        .child(find_button(&ctx, "↑", "Previous match", "find::Previous", no_matches))
+                        .child(find_button(&ctx, "↓", "Next match", "find::Next", no_matches))
+                        .child(find_button(&ctx, "Close", "Close find bar", "find::Close", || false)),
                 )
                 .child(when(find.replace, replace_row))
                 .into_element()
@@ -2172,6 +2346,8 @@ pub fn shell() -> impl IntoElement {
         }
     };
 
+    let (on_new_agent_tab, on_agent_empty) = (ctx.clone(), ctx.clone());
+
     view()
         .flex_1()
         .bg(move || theme().background)
@@ -2180,11 +2356,13 @@ pub fn shell() -> impl IntoElement {
             ui::window_title_bar(
                 view()
                     .flex_1()
+                    .min_w(px(0.0))
                     .h(px(36.0))
+                    .px_3()
                     .flex_row()
                     .items_center()
                     .justify_center()
-                    .child(text(title).test_id("title").text_sm().text_color(move || theme().muted_foreground)),
+                    .child(text(title).test_id("title").text_sm().truncate().text_color(move || theme().muted_foreground)),
             ),
         )
         .child(when(ctx.conflict, banner))
@@ -2212,22 +2390,55 @@ pub fn shell() -> impl IntoElement {
                             })
                             .px_8()
                             .child(when(ctx.find.open, find_bar))
-                            .child(dynamic(fields_panel))
                             .child(document_view)
                             .child(dynamic(preview)),
                     ),
                 ))
-                .child(resizable_panel().size(px(460.0)).min_size(px(240.0)).visible(ctx.panel_shown).child(panel.view())),
+                .child(
+                    resizable_panel()
+                        .size(px(460.0))
+                        .min_size(px(240.0))
+                        .visible(ctx.panel_shown)
+                        .child(panel.view(
+                            move || on_new_agent_tab.open_palette(PaletteMode::Agents),
+                            move || {
+                                on_agent_empty.panel_shown.set(false);
+                                on_agent_empty.focus_document();
+                            },
+                        )),
+                ),
         )
         .child(
             view()
                 .flex_row()
+                .items_center()
                 .gap_3()
                 .px_3()
                 .py_1()
-                .child(text(ctx.status).test_id("status").text_xs().flex_1().truncate().text_color(move || theme().muted_foreground))
-                .child(text({ let hint = ctx.hint; move || hint.get() }).test_id("hint").text_xs().text_color(move || theme().muted_foreground))
-                .child(text({ let words = ctx.words; move || words.get() }).test_id("words").text_xs().text_color(move || theme().muted_foreground)),
+                .border_t_1()
+                .border_color(move || theme().border)
+                .child(text(ctx.status).test_id("status").text_xs().flex_1().min_w(px(0.0)).truncate().text_color(move || theme().muted_foreground))
+                .child(
+                    text({
+                        let hint = ctx.hint;
+                        move || hint.get()
+                    })
+                    .test_id("hint")
+                    .text_xs()
+                    .min_w(px(0.0))
+                    .truncate()
+                    .text_color(move || theme().muted_foreground),
+                )
+                .child(
+                    text({
+                        let words = ctx.words;
+                        move || words.get()
+                    })
+                    .test_id("words")
+                    .text_xs()
+                    .flex_shrink_0()
+                    .text_color(move || theme().muted_foreground),
+                ),
         )
         .child(when(document_focused, document_keys))
         .child(when(ctx.find.open, find_keys))

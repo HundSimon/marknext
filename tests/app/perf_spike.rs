@@ -54,11 +54,11 @@ fn a_six_thousand_line_document() {
     app.wait_for("Section 0").unwrap();
     println!("headless start to first screen: {:?}", started.elapsed());
 
-    app.type_text("id:document", "").unwrap();
+    app.type_text("label:Document", "").unwrap();
     let mut keys = Vec::new();
     for _ in 0..50 {
         let started = Instant::now();
-        app.type_text("id:document", "x").unwrap();
+        app.type_text("label:Document", "x").unwrap();
         app.settle();
         keys.push(started.elapsed());
     }
@@ -70,7 +70,7 @@ fn a_six_thousand_line_document() {
     let mut keys = Vec::new();
     for _ in 0..50 {
         let started = Instant::now();
-        app.type_text("id:document", "y").unwrap();
+        app.type_text("label:Document", "y").unwrap();
         app.settle();
         keys.push(started.elapsed());
     }

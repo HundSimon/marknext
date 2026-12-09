@@ -8,7 +8,7 @@
 //! with the session, as their commands keep them. Agent profiles, runners,
 //! actions and keys stay in the files, which the dialog opens.
 
-use nsh_base::{button, dialog, theme};
+use nsh_base::{dialog, theme};
 use nsh_core::{platform::Appearance, prelude::*};
 use serde_json::Value;
 
@@ -120,26 +120,7 @@ fn push(
     disabled: impl Fn() -> bool + 'static,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
-    let label: SharedString = label.into();
-    button()
-        .on_press(on_press)
-        .disabled(disabled)
-        .test_id(id.as_ref())
-        .accessibility_label(Some(label.clone()))
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .min_w(px(28.0))
-        .h(px(28.0))
-        .px_2()
-        .rounded(move || theme().radius)
-        .border_1()
-        .border_color(move || theme().border)
-        .bg(move || theme().background)
-        .active(|s| s.opacity(0.8))
-        .disabled_style(|s| s.opacity(0.4))
-        .focus_visible(|s| s.border_color(theme().ring))
-        .child(text(label).text_xs())
+    ui::push_button(label, id, false, disabled, on_press)
 }
 
 /// One choice of several: filled while it is the chosen one.
@@ -149,24 +130,7 @@ fn choice(
     chosen: impl Fn() -> bool + Clone + 'static,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
-    let label: SharedString = label.into();
-    let (selected, fill, edge) = (chosen.clone(), chosen.clone(), chosen);
-    button()
-        .on_press(on_press)
-        .selected(move || selected())
-        .role(Some(AccessibilityRole::Radio))
-        .test_id(id.as_ref())
-        .flex_row()
-        .items_center()
-        .h(px(28.0))
-        .px_3()
-        .rounded(move || theme().radius)
-        .bg(move || if fill() { theme().accent } else { theme().background })
-        .border_1()
-        .border_color(move || if edge() { theme().ring } else { theme().border })
-        .active(|s| s.opacity(0.8))
-        .focus_visible(|s| s.border_color(theme().ring))
-        .child(text(label).text_xs())
+    ui::toggle_button(label, id, Some(AccessibilityRole::Radio), chosen, on_press)
 }
 
 /// A number with − and + on either side and a way back to the default.
@@ -235,38 +199,45 @@ pub(super) fn settings_dialog(ctx: &Ctx) -> impl Fn() -> AnyElement + 'static {
             )
         };
 
-        // Whether each runner is installed, looked up once as the dialog
-        // opens.
-        let runners: Vec<(String, bool)> =
-            ctx.ai.config.borrow().runners.iter().map(|r| (r.name.clone(), r.available())).collect();
-        let first_installed = runners.iter().find(|(_, installed)| *installed).map(|(name, _)| name.clone());
-        let chosen = ctx.ai_runner;
-        let mut runner_choices = view().flex_row().flex_wrap().gap_1().justify_end().max_w(px(300.0));
-        {
+        // Show cached runner availability immediately, and refresh on the
+        // blocking pool so opening Settings never stalls on PATH scans.
+        ctx.refresh_cli_availability();
+        let runner_availability = ctx.runner_available;
+        let runner_choices = {
             let ctx = ctx.clone();
-            let automatic = match &first_installed {
-                Some(name) => format!("Automatic ({name})"),
-                None => "Automatic (none installed)".to_owned(),
-            };
-            runner_choices = runner_choices.child(choice(
-                automatic,
-                "settings:runner:auto",
-                move || chosen.with(Option::is_none),
-                move || ctx.set_ai_runner(None),
-            ));
-        }
-        for (name, installed) in runners {
-            let ctx = ctx.clone();
-            let label = if installed { name.clone() } else { format!("{name} (not installed)") };
-            let (mine, set_to) = (name.clone(), name.clone());
-            let chosen_me = move || chosen.with(|c| c.as_deref() == Some(mine.as_str()));
-            runner_choices = runner_choices.child(choice(
-                label,
-                format!("settings:runner:{name}"),
-                chosen_me,
-                move || ctx.set_ai_runner(Some(set_to.clone())),
-            ));
-        }
+            let chosen = ctx.ai_runner;
+            dynamic(move || {
+                let runners = runner_availability.get();
+                let first_installed = runners.iter().find(|(_, installed)| *installed).map(|(name, _)| name.clone());
+                let mut choices = view().flex_row().flex_wrap().gap_1().justify_end().max_w(px(300.0));
+                {
+                    let ctx = ctx.clone();
+                    let automatic = match &first_installed {
+                        Some(name) => format!("Automatic ({name})"),
+                        None => "Automatic (none installed)".to_owned(),
+                    };
+                    choices = choices.child(choice(
+                        automatic,
+                        "settings:runner:auto",
+                        move || chosen.with(Option::is_none),
+                        move || ctx.set_ai_runner(None),
+                    ));
+                }
+                for (name, installed) in runners {
+                    let ctx = ctx.clone();
+                    let label = if installed { name.clone() } else { format!("{name} (not installed)") };
+                    let (mine, set_to) = (name.clone(), name.clone());
+                    let chosen_me = move || chosen.with(|c| c.as_deref() == Some(mine.as_str()));
+                    choices = choices.child(choice(
+                        label,
+                        format!("settings:runner:{name}"),
+                        chosen_me,
+                        move || ctx.set_ai_runner(Some(set_to.clone())),
+                    ));
+                }
+                choices.into_element()
+            })
+        };
 
         let site_text = match ctx.site.get_untracked() {
             Some(site) => format!("{} at {}", site.kind.name(), site.root.display()),
@@ -279,11 +250,11 @@ pub(super) fn settings_dialog(ctx: &Ctx) -> impl Fn() -> AnyElement + 'static {
             .animation(ModalAnimation::Fade)
             .on_cancel(move || cancel.close_settings())
             .child(
-                view().flex_1().items_center().pt(px(64.0)).child(
+                view().flex_1().items_center().justify_center().p_6().child(
                     view()
-                        .w(px(600.0))
-                        .px_5()
-                        .py_4()
+                        .w_full()
+                        .max_w(px(600.0))
+                        .max_h(relative(1.0))
                         .rounded(move || theme().radius)
                         .border_1()
                         .border_color(move || theme().border)
@@ -293,51 +264,73 @@ pub(super) fn settings_dialog(ctx: &Ctx) -> impl Fn() -> AnyElement + 'static {
                             view()
                                 .flex_row()
                                 .items_center()
+                                .px_5()
+                                .pt_4()
+                                .pb_3()
+                                .border_b_1()
+                                .border_color(move || theme().border)
                                 .child(text("Settings").text_base().font_weight(FontWeight::SEMIBOLD).flex_1())
                                 .child(text("Escape closes").text_xs().text_color(move || theme().muted_foreground)),
                         )
-                        .child(section("Look"))
-                        .child(row(
-                            "Appearance",
-                            "Light, dark, or whichever the system uses.",
-                            view()
-                                .flex_row()
-                                .gap_1()
-                                .child(appearance_choice("System", Appearance::System))
-                                .child(appearance_choice("Light", Appearance::Light))
-                                .child(appearance_choice("Dark", Appearance::Dark)),
-                        ))
-                        .child(row("Text column", "How wide the document's text runs.", column))
-                        .child(row("Agent panel text", "The size of the text in agent terminals.", agent_text))
-                        .child(section("AI actions"))
-                        .child(row("Run with", "The command Ask AI and the AI: actions use.", runner_choices))
-                        .child(section("Blog"))
-                        .child(row("Site", "Found from the open file or folder.", text(site_text).test_id("settings:site").text_xs().max_w(px(300.0)).truncate()))
-                        .child(row(
-                            "Publish runs",
-                            "After Publish Post, in the agent panel, from the site's folder: \"blog\": { \"publish\": [...] } in settings.json.",
-                            text(publish_text).text_xs().max_w(px(300.0)).truncate(),
-                        ))
-                        .child(section("In the files"))
-                        .child(row(
-                            "More settings",
-                            "Agent profiles, AI runners and actions live in settings.json; keys in keymap.json. Changes there apply at the next start.",
-                            view()
-                                .flex_row()
-                                .gap_1()
-                                .child(push("settings.json", "settings:edit-settings", || false, move || {
-                                    edit_settings.edit_config_file(settings::SETTINGS_FILE, "{}\n")
-                                }))
-                                .child(push("keymap.json", "settings:edit-keymap", || false, move || {
-                                    edit_keymap.edit_config_file(settings::KEYMAP_FILE, "[]\n")
-                                })),
-                        ))
+                        .child(
+                            scroll()
+                                .flex_1()
+                                .min_h(px(0.0))
+                                .child(
+                                    view()
+                                        .px_5()
+                                        .pb_3()
+                                        .child(section("Look"))
+                                        .child(row(
+                                            "Appearance",
+                                            "Light, dark, or whichever the system uses.",
+                                            view()
+                                                .flex_row()
+                                                .gap_1()
+                                                .child(appearance_choice("System", Appearance::System))
+                                                .child(appearance_choice("Light", Appearance::Light))
+                                                .child(appearance_choice("Dark", Appearance::Dark)),
+                                        ))
+                                        .child(row("Text column", "How wide the document's text runs.", column))
+                                        .child(row("Agent panel text", "The size of the text in agent terminals.", agent_text))
+                                        .child(section("AI actions"))
+                                        .child(row("Run with", "The command Ask AI and the AI: actions use.", runner_choices))
+                                        .child(section("Blog"))
+                                        .child(row(
+                                            "Site",
+                                            "Found from the open file or folder.",
+                                            text(site_text).test_id("settings:site").text_xs().max_w(px(300.0)).truncate(),
+                                        ))
+                                        .child(row(
+                                            "Publish runs",
+                                            "After Publish Post, in the agent panel, from the site's folder: \"blog\": { \"publish\": [...] } in settings.json.",
+                                            text(publish_text).text_xs().max_w(px(300.0)).truncate(),
+                                        ))
+                                        .child(section("In the files"))
+                                        .child(row(
+                                            "More settings",
+                                            "Agent profiles, AI runners and actions live in settings.json; keys in keymap.json. Changes there apply at the next start.",
+                                            view()
+                                                .flex_row()
+                                                .gap_1()
+                                                .child(push("settings.json", "settings:edit-settings", || false, move || {
+                                                    edit_settings.edit_config_file(settings::SETTINGS_FILE, "{}\n")
+                                                }))
+                                                .child(push("keymap.json", "settings:edit-keymap", || false, move || {
+                                                    edit_keymap.edit_config_file(settings::KEYMAP_FILE, "[]\n")
+                                                })),
+                                        )),
+                                ),
+                        )
                         .child(
                             view()
                                 .flex_row()
                                 .items_center()
                                 .gap_3()
-                                .pt_4()
+                                .px_5()
+                                .py_3()
+                                .border_t_1()
+                                .border_color(move || theme().border)
                                 .child(
                                     text(status)
                                         .test_id("settings:status")
@@ -346,7 +339,7 @@ pub(super) fn settings_dialog(ctx: &Ctx) -> impl Fn() -> AnyElement + 'static {
                                         .truncate()
                                         .text_color(move || theme().muted_foreground),
                                 )
-                                .child(push("Done", "settings:done", || false, move || done.close_settings())),
+                                .child(ui::push_button("Done", "settings:done", true, || false, move || done.close_settings())),
                         ),
                 ),
             )

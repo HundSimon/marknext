@@ -1,22 +1,33 @@
-//! Writing for a blog: the front matter fields over the document, the
-//! posts list in the sidebar, and the commands that make, link and publish
-//! posts. All of it follows the site the document is in ([`crate::blog`]);
-//! a document in no site with front matter still gets the fields.
+//! Writing for a blog: the front matter as fields at the top of the page
+//! (in its raw block's place, [`crate::doc::front`]), the posts list in the
+//! sidebar, and the commands that make, link and publish posts. All of it
+//! follows the site the document is in ([`crate::blog`]); a document in no
+//! site with front matter still gets the fields.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
-use nsh_base::{CommandItem, TreeApi, TreeEntry, TreeItem, input, theme, tree};
-use nsh_core::prelude::*;
+use nsh_base::{CommandItem, TreeApi, TreeEntry, TreeItem, button, input, rich_editor::view::NodeViewCx, theme, tree};
+use nsh_core::{
+    element::{KeyOptions, KeyScope},
+    keymap::{OverFocused, When},
+    prelude::*,
+};
 
 use super::{Ctx, PaletteMode, Sidebar};
 use crate::{
     agent::profiles::Profile,
     blog::{
         self, Keys, Site,
-        frontmatter::{Field, Format, FrontMatter},
+        frontmatter::{self, Field, Format, FrontMatter},
         posts::{self, Post},
         time,
     },
+    doc::front,
+    ui,
 };
 
 /// Each generator the blog features know, for messages.
@@ -28,9 +39,30 @@ fn terms(text: &str) -> Vec<String> {
 }
 
 impl Ctx {
-    /// The site of the document, else of the open folder.
+    /// The site of the document, else of the open folder (cached when the
+    /// workspace changes, never probing the filesystem per keystroke).
     pub(super) fn blog_site(&self) -> Option<Site> {
-        self.document.site().or_else(|| self.workspace.get_untracked().as_deref().and_then(Site::of))
+        self.document.site().or_else(|| self.workspace_site.borrow().clone())
+    }
+
+    /// Re-mounts the front matter fields only when the front matter node
+    /// changed other than through them. Pointer-equal nodes skip reading text.
+    pub(super) fn sync_front_matter(&self) {
+        let node = self.document.front_matter_node();
+        let same_node = match (&*self.fm_node.borrow(), &node) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.ptr_eq(b),
+            _ => false,
+        };
+        if same_node {
+            return;
+        }
+        *self.fm_node.borrow_mut() = node.clone();
+        let text = node.map(|n| n.text_content()).unwrap_or_default();
+        if *self.fm_seen.borrow() != text {
+            *self.fm_seen.borrow_mut() = text;
+            self.fm_mount.update(|n| *n += 1);
+        }
     }
 
     /// Brings the blog state in line with the document: its site and
@@ -42,20 +74,12 @@ impl Ctx {
             self.site.set(site);
             self.scan_posts();
         }
-        let text = self.document.front_matter_text();
-        let present = !text.is_empty();
-        if present != self.fm_present.get_untracked() {
-            self.fm_present.set(present);
-        }
-        if *self.fm_seen.borrow() != text {
-            *self.fm_seen.borrow_mut() = text;
-            self.fm_mount.update(|n| *n += 1);
-        }
+        self.sync_front_matter();
         self.count_words();
     }
 
     pub(super) fn count_words(&self) {
-        let (words, minutes) = blog::reading(&self.document.prose());
+        let (words, minutes) = self.document.word_stats();
         let shown = match (words, minutes) {
             (0, _) => String::new(),
             (1, _) => "1 word".to_owned(),
@@ -109,14 +133,17 @@ impl Ctx {
         // The fields already show it: no need to make them again.
         *self.fm_seen.borrow_mut() = fm.text();
         match self.document.set_front_matter(&fm) {
-            Ok(()) => self.edited(),
+            Ok(()) => {
+                *self.fm_node.borrow_mut() = self.document.front_matter_node();
+                self.edited();
+            }
             Err(e) => self.say(e),
         }
     }
 
     /// The site, for commands that need one; says when there is none.
     fn with_site(&self) -> Option<Site> {
-        let site = self.blog_site();
+        let site = self.blog_site().or_else(|| self.document.find_site());
         if site.is_none() {
             self.say(format!("No blog here: open a file or folder of a {KNOWN} site"));
         }
@@ -268,6 +295,7 @@ impl Ctx {
             self.say(e);
             return;
         }
+        *self.fm_node.borrow_mut() = self.document.front_matter_node();
         if let Err(e) = self.document.save() {
             self.say(e);
             return;
@@ -313,8 +341,25 @@ impl Ctx {
         self.say(format!("Published {title}; running the publish command in the agent panel"));
     }
 
-    fn toggle_fields(&self) {
-        self.fm_open.update(|open| *open = !*open);
+    /// Edit Front Matter as Text: its source in place of its fields (made
+    /// first when the document has none), or its fields again.
+    fn toggle_front_matter_text(&self) {
+        if self.source_mode.get_untracked() {
+            self.say("In source mode the front matter is the text's first lines");
+            return;
+        }
+        if self.document.in_front_matter() {
+            self.document.leave_front_matter();
+        } else {
+            let format = self.site.get_untracked().map_or(Format::Yaml, |s| s.format());
+            if let Err(e) = self.document.edit_front_matter(|| FrontMatter::empty(format)) {
+                self.say(e);
+                return;
+            }
+            self.say("Editing the front matter as text: it shows as fields again once the caret leaves it");
+        }
+        self.edited();
+        self.focus_document();
     }
 }
 
@@ -405,7 +450,7 @@ impl Ctx {
             "blog::LinkPost" => self.link_post_palette(),
             "blog::InsertShortcode" => self.shortcode_palette(),
             "blog::InsertSummary" => self.insert_summary(),
-            "blog::ToggleFrontMatter" => self.toggle_fields(),
+            "blog::ToggleFrontMatter" => self.toggle_front_matter_text(),
             "view::ShowPosts" => {
                 if self.with_site().is_some() {
                     self.scan_posts();
@@ -418,18 +463,16 @@ impl Ctx {
     }
 }
 
-/// A field's label.
-fn label(name: &'static str) -> impl IntoElement {
-    text(name).text_xs().w(px(78.0)).text_color(move || theme().muted_foreground)
-}
+/// The width of the fields' labels.
+const LABEL_WIDTH: f32 = 78.0;
 
-/// A one-line field of the panel.
+/// A one-line field of the form.
 fn field() -> nsh_base::Input {
     input()
         .submit_behavior(SubmitBehavior::Submit)
         .flex_1()
         .min_w(px(0.0))
-        .h(px(26.0))
+        .h(px(28.0))
         .px_2()
         .text_sm()
         .rounded(move || theme().radius)
@@ -438,203 +481,302 @@ fn field() -> nsh_base::Input {
         .bg(move || theme().background)
 }
 
-/// A small button of the panel.
+/// A small button of the form.
 fn small_button(label: impl Into<SharedString>, id: &str, on_press: impl Fn() + 'static) -> impl IntoElement {
-    let label: SharedString = label.into();
-    view()
-        .px_2()
-        .h(px(26.0))
-        .justify_center()
-        .rounded(move || theme().radius)
-        .border_1()
-        .border_color(move || theme().border)
-        .test_id(id)
-        .on_press(move |_: &PressEvent| on_press())
-        .child(text(label).text_xs())
+    ui::push_button(label, id, false, || false, on_press)
 }
 
 fn row() -> View {
     view().flex_row().items_center().gap_2()
 }
 
-/// The front matter fields over the document, made again each time the
-/// front matter changes from elsewhere.
-pub(super) fn fields_panel(ctx: &Ctx) -> impl Fn() -> AnyElement + 'static {
+/// A field's label. A press on it goes to the field, as on an HTML label,
+/// and never to the text under the form.
+fn label(name: impl Into<SharedString>, field: Option<ElementRef>) -> impl IntoElement {
+    let name: SharedString = name.into();
+    view()
+        .w(px(LABEL_WIDTH))
+        .flex_shrink_0()
+        .on_press(move |_: &PressEvent| {
+            if let Some(field) = field {
+                field.focus();
+            }
+        })
+        .child(text(name).text_xs().truncate().text_color(move || theme().muted_foreground))
+}
+
+/// What a text field writes to its key.
+#[derive(Clone, Copy)]
+enum Writes {
+    Text,
+    /// Text; nothing takes the key out.
+    TextOrNone,
+    /// A date; nothing takes the key out.
+    Date,
+    /// A number while it is one, else text.
+    Number,
+    /// Terms with commas between.
+    List,
+}
+
+fn written(writes: Writes, value: &str) -> Option<Field> {
+    let trimmed = value.trim();
+    match writes {
+        Writes::Text => Some(Field::Text(value.to_owned())),
+        Writes::TextOrNone => (!trimmed.is_empty()).then(|| Field::Text(value.to_owned())),
+        Writes::Date => (!trimmed.is_empty()).then(|| Field::Date(trimmed.to_owned())),
+        Writes::Number if frontmatter::is_number(trimmed) => Some(Field::Number(trimmed.to_owned())),
+        Writes::Number => Some(Field::Text(value.to_owned())),
+        Writes::List => Some(Field::List(terms(value))),
+    }
+}
+
+/// A row with a text field for `key`.
+fn text_row(ctx: &Ctx, name: impl Into<SharedString>, key: impl Into<String>, value: String, placeholder: impl Into<String>, writes: Writes) -> View {
+    let (ctx, key) = (ctx.clone(), key.into());
+    let field_ref = element_ref();
+    let id = format!("post-{key}");
+    row().child(label(name, Some(field_ref))).child(
+        field()
+            .default_value(value)
+            .placeholder(placeholder.into())
+            .element_ref(&field_ref)
+            .test_id(&id)
+            .on_change(move |v: &str| ctx.set_field(&key, written(writes, v))),
+    )
+}
+
+/// A row for a list of terms (`key`), with the site's other terms (`known`
+/// of its posts) offered under it. Tab puts in the first one while a term
+/// is being typed.
+fn list_row(ctx: &Ctx, name: &'static str, key: &'static str, value: Vec<String>, known: fn(&[Post]) -> Vec<(String, usize)>) -> View {
+    // The field's text, which the form controls so completion can set it
+    // whole (the caret then at its end).
+    let typed = signal(value.join(", "));
+    let focused = signal(false);
+    let field_ref = element_ref();
+    let posts = ctx.posts;
+    // Aggregated once per post scan rather than twice per keystroke.
+    let known_terms = computed(move || posts.with(|list| known(list)));
+    let suggestions = computed(move || {
+        let typed_now = typed.get();
+        known_terms.with(|known| {
+            let completing = !posts::partial(known, &typed_now).is_empty();
+            let list = posts::suggest(known, &typed_now);
+            (completing, list)
+        })
+    });
+    // Puts `text` in the field and writes it, the field focused to go on
+    // typing.
+    let put = {
+        let ctx = ctx.clone();
+        move |text: String| {
+            let end = text.encode_utf16().count() as u32;
+            typed.set(text.clone());
+            ctx.set_field(key, Some(Field::List(terms(&text))));
+            field_ref.focus();
+            field_ref.set_selection(end, end);
+        }
+    };
+    let on_change = ctx.clone();
+    let input = field()
+        .value(move || typed.get())
+        .placeholder("Comma between them")
+        .element_ref(&field_ref)
+        .test_id(&format!("post-{key}"))
+        .on_focus(move || focused.set(true))
+        .on_blur(move || focused.set(false))
+        .on_change(move |v: &str| {
+            typed.set(v.to_owned());
+            on_change.set_field(key, Some(Field::List(terms(v))));
+        });
+    // The terms the post lacks, the most used first, narrowed by the one
+    // being typed; the one Tab takes is marked.
+    let chips = {
+        let put = put.clone();
+        move || {
+            let typed_now = typed.get_untracked();
+            let (completing, list) = suggestions.get();
+            if list.is_empty() {
+                return view().into_element();
+            }
+            let mut chips = row().flex_wrap().pl(px(LABEL_WIDTH + 8.0));
+            for (i, (term, count)) in list.into_iter().take(8).enumerate() {
+                let next = known_terms.with_untracked(|known| posts::complete(known, &typed_now, &term));
+                let tab = completing && i == 0;
+                let mut chip = button()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .h(px(22.0))
+                    .rounded(move || theme().radius)
+                    .bg(move || theme().muted)
+                    .hover(|s| s.bg(theme().accent))
+                    .active(|s| s.opacity(0.75))
+                    .focus_visible(|s| s.border_color(theme().ring))
+                    .test_id(&format!("{key}-{term}"))
+                    .accessibility_label(Some(SharedString::from(format!("Add {term}"))))
+                    .on_press({
+                        let put = put.clone();
+                        move || put(next.clone())
+                    })
+                    .child(text(format!("{term} {count}")).text_xs());
+                if tab {
+                    chip = chip
+                        .border_1()
+                        .border_color(move || theme().primary)
+                        .child(text("Tab").text_xs().text_color(move || theme().muted_foreground));
+                }
+                chips = chips.child(chip);
+            }
+            chips.into_element()
+        }
+    };
+    // Tab is bound only while there is a term to put in: else it moves to
+    // the next field.
+    let can_complete = move || focused.get() && suggestions.with(|(completing, list)| *completing && !list.is_empty());
+    let tab_completes = move || {
+        let options = KeyOptions { scope: KeyScope::App, when: When::Always, over_focused: OverFocused::Always, ..KeyOptions::default() };
+        let put = put.clone();
+        on_key_with("tab", options, move |_| {
+            let typed_now = typed.get_untracked();
+            let first = suggestions.with_untracked(|(_, list)| list.first().map(|(t, _)| t.clone()));
+            if let Some(term) = first {
+                let next = known_terms.with_untracked(|known| posts::complete(known, &typed_now, &term));
+                put(next);
+            }
+        });
+        view()
+    };
+    view()
+        .gap_1()
+        .child(row().child(label(name, Some(field_ref))).child(input))
+        .child(dynamic(chips))
+        .child(when(can_complete, tab_completes))
+}
+
+/// A row for a key of the front matter the form has no field of its own
+/// for: one in its shape, or its value as text when no field can write it.
+fn other_row(ctx: &Ctx, fm: &FrontMatter, key: String) -> Option<View> {
+    let value = fm.get(&key)?;
+    if !fm.editable(&key) {
+        let shown = value.text();
+        return Some(row().child(label(key, None)).child(text(shown).text_xs().truncate().flex_1().text_color(move || theme().muted_foreground)));
+    }
+    Some(match value {
+        Field::Bool(on) => {
+            let (ctx, id, name) = (ctx.clone(), format!("post-{key}"), key.clone());
+            row().child(label(name, None)).child(ui::toggle_button(on.to_string(), &id, None, move || on, move || {
+                ctx.set_field(&key, Some(Field::Bool(!on)));
+                ctx.fm_mount.update(|n| *n += 1);
+            }))
+        }
+        Field::List(items) => text_row(ctx, key.clone(), key, items.join(", "), "Comma between them", Writes::List),
+        Field::Date(date) => text_row(ctx, key.clone(), key, date, "", Writes::Date),
+        Field::Number(number) => text_row(ctx, key.clone(), key, number, "", Writes::Number),
+        Field::Text(value) => text_row(ctx, key.clone(), key, value, "", Writes::Text),
+    })
+}
+
+/// What front matter shows as in the page ([`front::set_form`]): its
+/// fields, made again when it changes other than through them.
+pub(super) fn front_matter_form(ctx: &Ctx) -> front::Form {
     let ctx = ctx.clone();
-    move || {
-        ctx.fm_mount.get();
-        let open = ctx.fm_open.get();
-        let site = ctx.site.get();
-        let present = ctx.fm_present.get();
-        if (site.is_none() && !present) || ctx.source_mode.get() {
-            return view().into_element();
-        }
-        let fm = ctx.document.front_matter();
-        let keys = ctx.keys();
-        let get = |key: &str| fm.as_ref().and_then(|f| f.get(key));
-        let path = ctx.document.path().and_then(|p| std::path::absolute(p).ok());
-        let draft = match (&site, &path) {
-            (Some(site), Some(path)) => site.is_draft(path, fm.as_ref()),
-            _ => keys.draft.and_then(get).is_some_and(|v| v.truthy()),
-        };
-        let what = match &site {
-            Some(site) => format!("{} post", site.kind.name()),
-            None => "Front matter".to_owned(),
-        };
-        let title_now = get(keys.title).map(|t| t.text()).unwrap_or_default();
+    Rc::new(move |_: &NodeViewCx| {
+        let ctx = ctx.clone();
+        view()
+            .child(dynamic(move || {
+                ctx.fm_mount.get();
+                let site = ctx.site.get();
+                fields(&ctx, site.as_ref())
+            }))
+            .into_element()
+    })
+}
 
-        let header = {
-            let (toggle, publish) = (ctx.clone(), ctx.clone());
-            let mut header = row()
-                .child(text(what).text_xs().font_weight(FontWeight::MEDIUM).text_color(move || theme().muted_foreground))
-                .child(text(if draft { "Draft" } else { "" }).test_id("post-state").text_xs().text_color(move || theme().primary));
-            if !open {
-                header = header.child(text(title_now.clone()).text_xs().truncate().flex_1().text_color(move || theme().muted_foreground));
-            } else {
-                header = header.child(view().flex_1());
-            }
-            if site.is_some() && draft {
-                header = header.child(small_button("Publish", "post-publish", move || publish.publish()));
-            }
-            header.child(small_button(if open { "Hide fields" } else { "Edit fields" }, "post-fields", move || toggle.toggle_fields()))
-        };
-        if !open {
-            return view().pt_4().pb_1().test_id("post-fields-panel").child(header).into_element();
-        }
+/// The post's fields: title, date and draft, slug, tags, categories and
+/// description in the keys its generator reads, then its other keys.
+fn fields(ctx: &Ctx, site: Option<&Site>) -> AnyElement {
+    let fm = ctx.document.front_matter();
+    let keys = ctx.keys();
+    let get = |key: &str| fm.as_ref().and_then(|f| f.get(key));
+    let path = ctx.document.path().and_then(|p| std::path::absolute(p).ok());
+    let draft = match (site, &path) {
+        (Some(site), Some(path)) => site.is_draft(path, fm.as_ref()),
+        _ => keys.draft.and_then(get).is_some_and(|v| v.truthy()),
+    };
 
-        let text_field = |name: &'static str, key: &'static str, placeholder: &'static str, remove_empty: bool| {
-            let ctx = ctx.clone();
-            let value = get(key).map(|v| v.text()).unwrap_or_default();
-            row().child(label(name)).child(
-                field()
-                    .default_value(value)
-                    .placeholder(placeholder)
-                    .test_id(&format!("post-{key}"))
-                    .on_change(move |v: &str| {
-                        let value = if v.trim().is_empty() && remove_empty { None } else { Some(Field::Text(v.to_owned())) };
-                        ctx.set_field(key, value);
-                    }),
-            )
-        };
-
-        let date_row = {
-            let (on_change, on_now) = (ctx.clone(), ctx.clone());
-            let date_key = keys.date;
-            let kind_style = site.as_ref().map_or(time::Style::Day, |s| s.kind.date_style());
-            let value = get(date_key).map(|v| v.text()).unwrap_or_default();
-            let style = time::style_of(&value).unwrap_or(kind_style);
-            let mut date_row = row()
-                .child(label("Date"))
-                .child(
-                    field().default_value(value).placeholder("2026-12-09").test_id("post-date").on_change(move |v: &str| {
-                        let value = if v.trim().is_empty() { None } else { Some(Field::Date(v.trim().to_owned())) };
-                        on_change.set_field(date_key, value);
-                    }),
-                )
-                .child(small_button("Now", "post-date-now", move || {
-                    on_now.set_field(date_key, Some(Field::Date(time::format(&time::now(), style))));
-                    on_now.fm_mount.update(|n| *n += 1);
-                }));
-            match keys.draft {
-                Some(draft_key) => {
-                    let toggle = ctx.clone();
-                    date_row = date_row.child(small_button(if draft { "Draft: on" } else { "Draft: off" }, "post-draft", move || {
+    let date_row = {
+        let date_key = keys.date;
+        let value = get(date_key).map(|v| v.text()).unwrap_or_default();
+        let style = time::style_of(&value).unwrap_or(site.map_or(time::Style::Day, |s| s.kind.date_style()));
+        let now = ctx.clone();
+        let mut date_row = text_row(ctx, "Date", date_key, value, time::format(&time::now(), style), Writes::Date).child(small_button("Now", "post-date-now", move || {
+            now.set_field(date_key, Some(Field::Date(time::format(&time::now(), style))));
+            now.fm_mount.update(|n| *n += 1);
+        }));
+        match keys.draft {
+            Some(draft_key) => {
+                let toggle = ctx.clone();
+                date_row = date_row.child(ui::toggle_button(
+                    if draft { "Draft: on" } else { "Draft: off" },
+                    "post-draft",
+                    None,
+                    move || draft,
+                    move || {
                         toggle.set_field(draft_key, Some(Field::Bool(!draft)));
                         toggle.fm_mount.update(|n| *n += 1);
-                    }));
-                }
-                None if draft => date_row = date_row.child(text("In the drafts folder").text_xs().text_color(move || theme().muted_foreground)),
-                None => {}
+                    },
+                ));
             }
-            date_row
-        };
-
-        let list_row = |name: &'static str, key: &'static str, suggest: bool| {
-            let present: Vec<String> = get(key).map(|v| v.list()).unwrap_or_default();
-            let typed = signal(present.join(", "));
-            let on_change = ctx.clone();
-            let input = field()
-                .default_value(present.join(", "))
-                .placeholder("Comma between them")
-                .test_id(&format!("post-{key}"))
-                .on_change(move |v: &str| {
-                    typed.set(v.to_owned());
-                    on_change.set_field(key, Some(Field::List(terms(v))));
-                });
-            let mut column = view().gap_1().child(row().child(label(name)).child(input));
-            if suggest {
-                // The site's tags the post lacks, the most used first,
-                // narrowed by the one being typed.
-                let ctx = ctx.clone();
-                let chips = move || {
-                    let typed_now = typed.get();
-                    let list = posts::tags(&ctx.posts.get());
-                    let mut done = terms(&typed_now);
-                    // The last term is being typed unless a comma follows
-                    // it or it is a tag already.
-                    let last = done.last().cloned().unwrap_or_default();
-                    let typing = !typed_now.trim_end().ends_with(',')
-                        && !last.is_empty()
-                        && !list.iter().any(|(t, _)| t.eq_ignore_ascii_case(&last));
-                    let partial = if typing {
-                        done.pop();
-                        last.to_lowercase()
-                    } else {
-                        String::new()
-                    };
-                    let mut chips = row().flex_wrap().pl(px(86.0));
-                    for (tag, count) in list
-                        .into_iter()
-                        .filter(|(t, _)| partial.is_empty() || t.to_lowercase().contains(&partial))
-                        .filter(|(t, _)| !done.iter().any(|d| d.eq_ignore_ascii_case(t)))
-                        .take(8)
-                    {
-                        let (ctx, done) = (ctx.clone(), done.clone());
-                        let add = tag.clone();
-                        chips = chips.child(
-                            view()
-                                .px_2()
-                                .h(px(20.0))
-                                .justify_center()
-                                .rounded(move || theme().radius)
-                                .bg(move || theme().muted)
-                                .test_id(&format!("tag-{tag}"))
-                                .on_press(move |_: &PressEvent| {
-                                    let mut list = done.clone();
-                                    list.push(add.clone());
-                                    ctx.set_field(key, Some(Field::List(list)));
-                                    ctx.fm_mount.update(|n| *n += 1);
-                                })
-                                .child(text(format!("{tag} {count}")).text_xs()),
-                        );
-                    }
-                    chips.into_element()
-                };
-                column = column.child(dynamic(chips));
-            }
-            column
-        };
-
-        let mut body = view().gap_2().pt_2();
-        body = body.child(text_field("Title", keys.title, "Title", false)).child(date_row);
-        if let Some(slug) = keys.slug {
-            body = body.child(text_field("Slug", slug, "From the file name when empty", true));
+            None if draft => date_row = date_row.child(text("In the drafts folder").text_xs().text_color(move || theme().muted_foreground)),
+            None => {}
         }
-        body = body.child(list_row("Tags", keys.tags, true));
-        if let Some(categories) = keys.categories {
-            body = body.child(list_row("Categories", categories, false));
-        }
-        body = body.child(text_field("Description", keys.description, "For listings and search engines", true));
-        view()
-            .pt_4()
-            .pb_2()
-            .border_b_1()
-            .border_color(move || theme().border)
-            .test_id("post-fields-panel")
-            .child(header)
-            .child(body)
-            .into_element()
+        date_row
+    };
+
+    let text_of = |key: &str| get(key).map(|v| v.text()).unwrap_or_default();
+    let list_of = |key: &str| get(key).map(|v| v.list()).unwrap_or_default();
+    let mut form = view()
+        .gap_2()
+        .pb_4()
+        .border_b_1()
+        .border_color(move || theme().border)
+        .test_id("post-fields")
+        .child(text_row(ctx, "Title", keys.title, text_of(keys.title), "Title", Writes::Text))
+        .child(date_row);
+    if let Some(slug) = keys.slug {
+        form = form.child(text_row(ctx, "Slug", slug, text_of(slug), "From the file name when empty", Writes::TextOrNone));
     }
+    form = form.child(list_row(ctx, "Tags", keys.tags, list_of(keys.tags), posts::tags));
+    if let Some(categories) = keys.categories {
+        form = form.child(list_row(ctx, "Categories", categories, list_of(categories), posts::categories));
+    }
+    form = form.child(text_row(
+        ctx,
+        "Description",
+        keys.description,
+        text_of(keys.description),
+        "For listings and search engines",
+        Writes::TextOrNone,
+    ));
+    if let Some(fm) = &fm {
+        let shown = [Some(keys.title), Some(keys.date), keys.draft, keys.slug, Some(keys.tags), keys.categories, Some(keys.description)];
+        for key in fm.keys() {
+            if !shown.contains(&Some(key.as_str()))
+                && let Some(other) = other_row(ctx, fm, key)
+            {
+                form = form.child(other);
+            }
+        }
+        if fm.has_more() {
+            form = form.child(
+                text("More is in the text: Edit Front Matter as Text in the palette shows it").text_xs().text_color(move || theme().muted_foreground),
+            );
+        }
+    }
+    form.into_element()
 }
 
 /// The posts list of the sidebar, filtered by what is typed over it.
@@ -642,31 +784,38 @@ pub(super) fn posts_list(ctx: &Ctx) -> impl Fn() -> AnyElement + 'static {
     let ctx = ctx.clone();
     move || {
         let (posts, filter, site) = (ctx.posts, ctx.post_filter, ctx.site);
-        let shown = move || {
-            let filter = filter.get();
-            posts.get().into_iter().enumerate().filter(|(_, p)| posts::matches(p, &filter)).collect::<Vec<(usize, Post)>>()
-        };
-        let items = move || {
-            shown().into_iter().map(|(_, p)| TreeItem::new(format!("post:{}", p.path.display()), p.title.clone())).collect::<Vec<_>>()
-        };
+        // Pre-format each post's subtitle once per scan so row rendering is O(1).
+        let details = computed(move || {
+            posts.with(|list| {
+                list.iter()
+                    .map(|p| {
+                        let mut parts = Vec::new();
+                        if !p.date.is_empty() {
+                            parts.push(p.date.clone());
+                        }
+                        if p.draft {
+                            parts.push("draft".to_owned());
+                        }
+                        if !p.tags.is_empty() {
+                            parts.push(p.tags.iter().map(|t| format!("#{t}")).collect::<Vec<_>>().join(" "));
+                        }
+                        (SharedString::from(format!("post:{}", p.path.display())), SharedString::from(parts.join(" · ")))
+                    })
+                    .collect::<HashMap<SharedString, SharedString>>()
+            })
+        });
+        // Filter once per query/post change; shared by the tree and empty state.
+        let filtered_items = computed(move || {
+            let query = filter.get();
+            posts.with(|list| {
+                list.iter()
+                    .filter(|p| posts::matches(p, &query))
+                    .map(|p| TreeItem::new(format!("post:{}", p.path.display()), p.title.clone()))
+                    .collect::<Vec<_>>()
+            })
+        });
         let render = move |entry: &TreeEntry| {
-            let path = entry.id.strip_prefix("post:").map(PathBuf::from);
-            let post = path.and_then(|path| posts.with_untracked(|list| list.iter().find(|p| p.path == path).cloned()));
-            let detail = post
-                .map(|p| {
-                    let mut parts = Vec::new();
-                    if !p.date.is_empty() {
-                        parts.push(p.date.clone());
-                    }
-                    if p.draft {
-                        parts.push("draft".to_owned());
-                    }
-                    if !p.tags.is_empty() {
-                        parts.push(p.tags.iter().map(|t| format!("#{t}")).collect::<Vec<_>>().join(" "));
-                    }
-                    parts.join(" · ")
-                })
-                .unwrap_or_default();
+            let detail = details.with_untracked(|map| map.get(&entry.id).cloned().unwrap_or_default());
             view()
                 .gap_0p5()
                 .child(text(entry.label.clone()).text_sm().truncate())
@@ -674,19 +823,16 @@ pub(super) fn posts_list(ctx: &Ctx) -> impl Fn() -> AnyElement + 'static {
         };
         let open = ctx.clone();
         let on_filter = ctx.clone();
-        let empty = move || {
-            let message = match (site.get(), posts.get().is_empty()) {
-                (None, _) => format!("Not in a blog: open a {KNOWN} site"),
-                (Some(_), true) => "No posts yet: New Post".to_owned(),
-                _ if shown().is_empty() => "No posts match".to_owned(),
-                _ => String::new(),
-            };
-            text(message).text_xs().px_3().py_2().text_color(move || theme().muted_foreground)
-        };
+        let empty_message = computed(move || match (site.with(Option::is_some), posts.with(Vec::is_empty)) {
+            (false, _) => Some(format!("Not in a blog: open a {KNOWN} site")),
+            (true, true) => Some("No posts yet: New Post".to_owned()),
+            _ if filtered_items.with(Vec::is_empty) => Some("No posts match".to_owned()),
+            _ => None,
+        });
         view()
             .flex_1()
             .child(
-                view().px_2().pb_1().child(
+                view().px_2().pt_2().pb_1().child(
                     field()
                         .default_value(filter.get_untracked())
                         .placeholder("Filter: words, #tag, draft")
@@ -699,10 +845,19 @@ pub(super) fn posts_list(ctx: &Ctx) -> impl Fn() -> AnyElement + 'static {
                         }),
                 ),
             )
-            .child(dynamic(empty))
+            .child(when(
+                move || empty_message.with(Option::is_some),
+                move || {
+                    text(move || empty_message.get().unwrap_or_default())
+                        .text_xs()
+                        .px_3()
+                        .py_2()
+                        .text_color(move || theme().muted_foreground)
+                },
+            ))
             .child(
                 tree()
-                    .items(items)
+                    .items(move || filtered_items.get())
                     .on_action(move |id: &SharedString| {
                         if let Some(path) = id.strip_prefix("post:") {
                             open.open_path(PathBuf::from(path));
