@@ -24,6 +24,8 @@ fn main() -> impl std::process::Termination {
         std::process::exit(0);
     }
     nsh_app_marknext::startup::set(args);
+    #[cfg(target_os = "linux")]
+    nsh_app_marknext::ime::install();
     platform::run_app(
         platform::AppSource::Rust(platform::Root::of::<nsh_app_marknext::App>()),
         platform::AppOptions {

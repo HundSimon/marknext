@@ -5,6 +5,8 @@ pub mod agent;
 pub mod blog;
 pub mod commands;
 pub mod doc;
+#[cfg(target_os = "linux")]
+pub mod ime;
 pub mod logger;
 pub mod markdown;
 pub mod platform;
