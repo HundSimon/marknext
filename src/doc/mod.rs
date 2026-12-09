@@ -28,7 +28,10 @@ use nsh_base::rich_editor::{
     view::EditorSession,
 };
 
-use crate::markdown::{self, Source};
+use crate::{
+    blog::{Site, frontmatter::FrontMatter},
+    markdown::{self, RAW_BLOCK, RAW_INLINE, Source, raw_kind},
+};
 use disk::Stamp;
 
 struct Inner {
@@ -43,6 +46,18 @@ struct Inner {
     /// The file's text when it changed in a way that conflicts with
     /// unsaved edits, until one side is chosen.
     theirs: Option<String>,
+    /// The blog the file is part of, found when the file is.
+    site: Option<Site>,
+}
+
+impl Inner {
+    /// Takes `path` as the document's file, and the site it is in.
+    fn set_path(&mut self, path: Option<PathBuf>) {
+        if path != self.path || (self.site.is_none() && path.is_some()) {
+            self.site = path.as_deref().and_then(Site::of);
+        }
+        self.path = path;
+    }
 }
 
 /// The open document. Clones share it.
@@ -77,6 +92,22 @@ pub struct Blocks {
 
 fn is_empty_paragraph(node: &Node) -> bool {
     node.ty().name() == "paragraph" && node.child_count() == 0
+}
+
+fn is_front_matter(node: &Node) -> bool {
+    node.ty().name() == RAW_BLOCK && node.attrs().get("kind").and_then(serde_json::Value::as_str) == Some(raw_kind::FRONT_MATTER)
+}
+
+/// A raw block of `kind` holding `text`.
+fn raw_node(schema: &nsh_base::rich_editor::model::Schema, kind: &str, language: Option<&str>, text: &str) -> Result<Node, String> {
+    let attrs = [
+        ("kind".to_owned(), serde_json::Value::from(kind)),
+        ("language".to_owned(), language.map_or(serde_json::Value::Null, serde_json::Value::from)),
+    ]
+    .into_iter()
+    .collect();
+    let content = if text.is_empty() { Fragment::empty() } else { Fragment::from(schema.text(text, Vec::new())) };
+    schema.node(RAW_BLOCK, Some(attrs), content, Vec::new()).map_err(|e| format!("{e:?}"))
 }
 
 /// The lines of each top-level block of `doc` in the text `source` was
@@ -144,16 +175,25 @@ impl Document {
         let state = state(doc)?;
         let synced = state.doc().clone();
         let stamp = path.as_deref().and_then(Stamp::of);
-        let inner = Arc::new(Mutex::new(Inner { path, source, synced, synced_text: text.to_owned(), stamp, theirs: None }));
-        // Images are found from the document's folder, whichever file it shows.
-        let folder: views::Folder = {
+        let mut inner = Inner { path: None, source, synced, synced_text: text.to_owned(), stamp, theirs: None, site: None };
+        inner.set_path(path);
+        let inner = Arc::new(Mutex::new(inner));
+        // Images are found from the document's folder, whichever file it
+        // shows, and where its site serves them.
+        let resolve: views::Resolve = {
             let inner = inner.clone();
-            Arc::new(move || {
-                let path = inner.lock().unwrap_or_else(|e| e.into_inner()).path.clone()?;
-                std::path::absolute(path).ok()?.parent().map(Path::to_path_buf)
+            Arc::new(move |src: &str| {
+                let (path, site) = {
+                    let inner = inner.lock().unwrap_or_else(|e| e.into_inner());
+                    (inner.path.clone().and_then(|p| std::path::absolute(p).ok()), inner.site.clone())
+                };
+                if let Some(file) = site.and_then(|s| s.image_file(path.as_deref(), src)) {
+                    return views::file_url(&file);
+                }
+                views::resolve(src, path.as_deref().and_then(Path::parent))
             })
         };
-        Ok(Document { session: EditorSession::new(state, views::node_views(folder)), inner })
+        Ok(Document { session: EditorSession::new(state, views::node_views(resolve)), inner })
     }
 
     /// Reads `path`; a file that does not exist yet opens empty.
@@ -174,7 +214,7 @@ impl Document {
         let mut inner = self.lock();
         inner.synced = state.doc().clone();
         inner.stamp = path.as_deref().and_then(Stamp::of);
-        inner.path = path;
+        inner.set_path(path);
         inner.source = source;
         inner.synced_text = text.to_owned();
         inner.theirs = None;
@@ -324,7 +364,7 @@ impl Document {
         }
         disk::write_atomic(&path, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
         inner.stamp = Stamp::of(&path);
-        inner.path = Some(path.clone());
+        inner.set_path(Some(path.clone()));
         inner.source = source;
         inner.synced = doc;
         inner.synced_text = text;
@@ -634,6 +674,8 @@ impl Document {
                     Some("html") => "<> HTML".to_owned(),
                     Some("footnote") => "[^] Footnote".to_owned(),
                     Some("definition") => "[]: Link definition".to_owned(),
+                    Some("shortcode") => "{{ }} Shortcode".to_owned(),
+                    Some("summary") => "<!--more--> Summary divider".to_owned(),
                     _ => "Source".to_owned(),
                 },
                 _ => continue,
@@ -652,6 +694,7 @@ impl Document {
                 markdown::RAW_INLINE => match attr("kind").as_str() {
                     "math" => "$Math$".to_owned(),
                     "footnote" => "[^Footnote]".to_owned(),
+                    "shortcode" => "{{ }} Shortcode".to_owned(),
                     _ => "Source".to_owned(),
                 },
                 _ => continue,
@@ -671,6 +714,201 @@ impl Document {
         tr.replace_selection_with(node, false);
         self.show(&state, tr);
         Ok(())
+    }
+
+    /// The blog the document's file is part of.
+    pub fn site(&self) -> Option<Site> {
+        self.lock().site.clone()
+    }
+
+    /// Looks for the document's site again: a site's files may have come
+    /// or gone since the file was opened.
+    pub fn find_site(&self) -> Option<Site> {
+        let mut inner = self.lock();
+        inner.site = inner.path.as_deref().and_then(Site::of);
+        inner.site.clone()
+    }
+
+    /// The front matter the document starts with.
+    pub fn front_matter(&self) -> Option<FrontMatter> {
+        let state = self.session.state();
+        let first = state.doc().maybe_child(0)?;
+        if !is_front_matter(first) {
+            return None;
+        }
+        FrontMatter::parse(&first.text_content())
+    }
+
+    /// The front matter's text as the document has it, empty when it has
+    /// none.
+    pub fn front_matter_text(&self) -> String {
+        let state = self.session.state();
+        state.doc().maybe_child(0).filter(|n| is_front_matter(n)).map(Node::text_content).unwrap_or_default()
+    }
+
+    /// Makes `front_matter` the document's, in place of the one it has or
+    /// at its top, as one undoable step.
+    pub fn set_front_matter(&self, front_matter: &FrontMatter) -> Result<(), String> {
+        let state = self.session.state();
+        let doc = state.doc().clone();
+        let text = front_matter.text();
+        let has = doc.maybe_child(0).is_some_and(is_front_matter);
+        if has && doc.child(0).text_content() == text {
+            return Ok(());
+        }
+        let language = match front_matter.format {
+            crate::blog::frontmatter::Format::Yaml => "yaml",
+            crate::blog::frontmatter::Format::Toml => "toml",
+        };
+        let node = raw_node(doc.ty().schema(), raw_kind::FRONT_MATTER, Some(language), &text)?;
+        let end = if has { doc.child(0).node_size() } else { 0 };
+        let mut tr = state.tr();
+        tr.replace_with(0, end, Fragment::from(node)).map_err(|e| format!("{e:?}"))?;
+        let next = state.apply(tr).map_err(|e| format!("{e:?}"))?;
+        self.session.update_state(next);
+        Ok(())
+    }
+
+    /// Puts `nodes` after the top-level block the caret is in (in its
+    /// place when it is an empty paragraph), with the caret `offset` into
+    /// the text of `nodes[index]`.
+    fn put_after_caret(&self, nodes: Vec<Node>, index: usize, offset: usize) -> Result<(), String> {
+        let state = self.session.state();
+        let doc = state.doc().clone();
+        let count = doc.child_count();
+        let at = state.selection().resolved_from().index(0).min(count.saturating_sub(1));
+        let start: usize = (0..at).map(|i| doc.child(i).node_size()).sum();
+        let block = doc.maybe_child(at);
+        let (from, to) = match block {
+            Some(b) if is_empty_paragraph(b) => (start, start + b.node_size()),
+            Some(b) => (start + b.node_size(), start + b.node_size()),
+            None => (0, 0),
+        };
+        let caret = from + nodes[..index].iter().map(Node::node_size).sum::<usize>() + 1 + offset;
+        let mut tr = state.tr();
+        tr.replace_with(from, to, Fragment::from(nodes)).map_err(|e| format!("{e:?}"))?;
+        tr.set_selection(TextSelection::create(tr.doc(), caret, None));
+        self.show(&state, tr);
+        Ok(())
+    }
+
+    fn empty_paragraph(&self) -> Result<Node, String> {
+        let state = self.session.state();
+        state.doc().ty().schema().node("paragraph", None, Fragment::empty(), Vec::new()).map_err(|e| format!("{e:?}"))
+    }
+
+    /// Puts the summary divider `marker` after the block the caret is in,
+    /// and the caret in a new paragraph under it.
+    pub fn insert_summary(&self, marker: &str) -> Result<(), String> {
+        let state = self.session.state();
+        let schema = state.doc().ty().schema().clone();
+        let divider = raw_node(&schema, raw_kind::SUMMARY, Some("html"), marker)?;
+        self.put_after_caret(vec![divider, self.empty_paragraph()?], 1, 0)
+    }
+
+    /// Puts in a template tag from its snippet, where `|` marks the caret
+    /// and a line of `|` alone the content of a paired tag. A tag alone
+    /// goes in the line of text at the caret; one put in an empty line,
+    /// or a paired one, takes lines of its own.
+    pub fn insert_tag(&self, snippet: &str) -> Result<(), String> {
+        let state = self.session.state();
+        let schema = state.doc().ty().schema().clone();
+        let tag = |text: &str| raw_node(&schema, raw_kind::SHORTCODE, None, text);
+        if let Some((open, close)) = snippet.split_once("\n|\n") {
+            return self.put_after_caret(vec![tag(open)?, self.empty_paragraph()?, tag(close)?], 1, 0);
+        }
+        let offset = snippet.find('|').unwrap_or(snippet.len());
+        let text = snippet.replacen('|', "", 1);
+        let from = state.selection().resolved_from();
+        let in_text = from.parent().ty().name() == "paragraph" && from.parent().content().size() > 0;
+        if !in_text {
+            return self.put_after_caret(vec![tag(&text)?], 0, offset);
+        }
+        let mark = schema
+            .mark(RAW_INLINE, Some([("kind".to_owned(), serde_json::Value::from(raw_kind::SHORTCODE))].into_iter().collect()))
+            .map_err(|e| format!("{e:?}"))?;
+        let (start, end) = (state.selection().from(), state.selection().to());
+        let mut tr = state.tr();
+        tr.replace_with(start, end, Fragment::from(schema.text(&text, vec![mark]))).map_err(|e| format!("{e:?}"))?;
+        tr.set_selection(TextSelection::create(tr.doc(), start + text[..offset].chars().count(), None));
+        self.show(&state, tr);
+        Ok(())
+    }
+
+    /// Puts the inline Markdown `markdown` (a link) at the caret, in a
+    /// line of text.
+    pub fn insert_inline(&self, markdown: &str) -> Result<(), String> {
+        let state = self.session.state();
+        let doc = state.doc().clone();
+        let from = state.selection().resolved_from();
+        if !matches!(from.parent().ty().name(), "paragraph" | "heading") {
+            return Err("Put the cursor in a line of text first".to_owned());
+        }
+        let blocks = markdown::parse_blocks(&doc, markdown)?;
+        let inline: Vec<Node> = match blocks.first() {
+            Some(p) if p.ty().name() == "paragraph" => p.content().iter().cloned().collect(),
+            // A paragraph of tags alone reads as a raw block: its text, raw.
+            Some(raw) if raw.ty().name() == RAW_BLOCK => {
+                let schema = doc.ty().schema();
+                let mark = schema
+                    .mark(RAW_INLINE, Some([("kind".to_owned(), serde_json::Value::from(raw_kind::SHORTCODE))].into_iter().collect()))
+                    .map_err(|e| format!("{e:?}"))?;
+                vec![schema.text(&raw.text_content(), vec![mark])]
+            }
+            _ => return Err("Nothing to put in".to_owned()),
+        };
+        let size: usize = inline.iter().map(Node::node_size).sum();
+        let (start, end) = (state.selection().from(), state.selection().to());
+        let mut tr = state.tr();
+        tr.replace_with(start, end, Fragment::from(inline)).map_err(|e| format!("{e:?}"))?;
+        tr.set_selection(TextSelection::create(tr.doc(), start + size, None));
+        self.show(&state, tr);
+        Ok(())
+    }
+
+    /// Puts the caret at the end of the text, in a new paragraph when the
+    /// document ends with something else (a new post's front matter).
+    pub fn start_writing(&self) {
+        let state = self.session.state();
+        let doc = state.doc().clone();
+        let count = doc.child_count();
+        let mut tr = state.tr();
+        let ends_in_text = count > 0 && doc.child(count - 1).ty().name() == "paragraph";
+        if !ends_in_text && let Ok(paragraph) = self.empty_paragraph() {
+            let size = doc.content().size();
+            if let Err(e) = tr.replace_with(size, size, Fragment::from(paragraph)) {
+                log::warn!("{e:?}");
+            }
+        }
+        let end = tr.doc().content().size().saturating_sub(1);
+        tr.set_selection(TextSelection::create(tr.doc(), end, None));
+        tr.set_meta("addToHistory", serde_json::Value::Bool(false));
+        self.show(&state, tr);
+    }
+
+    /// The document's prose: its text without front matter, tags and
+    /// other raw source, for counting words.
+    pub fn prose(&self) -> String {
+        fn walk(node: &Node, out: &mut String) {
+            if node.ty().name() == RAW_BLOCK {
+                return;
+            }
+            if let Some(text) = node.text() {
+                if !node.marks().iter().any(|m| m.ty.name() == RAW_INLINE) {
+                    out.push_str(text);
+                }
+                return;
+            }
+            for child in node.content().iter() {
+                walk(child, out);
+            }
+            // Blocks end with a break, so their words stay apart.
+            out.push('\n');
+        }
+        let state = self.session.state();
+        let mut out = String::new();
+        walk(state.doc(), &mut out);
+        out
     }
 
     pub fn clear_flash(&self) {

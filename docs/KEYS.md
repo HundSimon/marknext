@@ -60,6 +60,10 @@ running there, so Ctrl+P, Ctrl+S or Ctrl+O reach the shell or the agent untouche
 | mod+alt+r | Send a reference to the current block or selection to the agent |
 | mod+alt+s | Send the current block or selection itself to the agent |
 | mod+j | Ask AI: type an instruction, or pick an AI action |
+| mod+alt+n | New post (in a blog) |
+| mod+alt+k, or `[[` | Link to another post |
+| mod+alt+t | Insert a shortcode |
+| mod+alt+m | Insert the summary divider (`<!--more-->`) |
 
 A reference is the file and line range in the agent's own syntax (`@note.md#L12-14` for Claude Code), pasted at its
 prompt without Enter, so you can finish the question. The document is saved first so the lines match the file. Agent
@@ -76,7 +80,8 @@ so the syntax stays visible while the text shows formatted.
 Images show from their links, and a link relative to the document is read from the document's folder. An image pasted,
 dropped on the document or picked with Insert Image is copied into an `assets` folder beside the document and linked by
 a relative path, so the two move together; an image already in the document's folder is linked where it is. The
-document needs a file first, so its images have a folder to go in. A Markdown file dropped on the window opens.
+document needs a file first, so its images have a folder to go in. A Markdown file dropped on the window opens. In a
+blog, images go where the site serves them instead (see below).
 
 A math block (`$$ … $$`) shows the formula typeset. With the caret in it, or after a press on the formula, it shows its
 source to edit, with the formula under it. Inline math and footnote references keep their source, in a look of their
@@ -84,6 +89,57 @@ own.
 
 Export as HTML (in the palette) writes the document as one web page with its own light and dark style. Math stays TeX in
 the page, and images keep their links, so a page saved beside the document shows them.
+
+## Writing for a blog
+
+A file inside a Hugo, Hexo, Jekyll, Zola, Astro, Eleventy or Docusaurus site is a post. Marknext finds the site by
+looking up from the file (or the open folder) for the generator's config file, such as `hugo.toml`, `_config.yml`,
+`config.toml` with `base_url`, or `astro.config.mjs`. A file outside any site gets none of this, except the fields
+when it has front matter.
+
+**The post's fields.** Above the text, a post shows its title, date, draft state, tags, categories, slug and
+description as fields, using the keys its generator reads (Astro's `pubDate`, Zola's `[taxonomies]`). Typing in a
+field changes that one line of the front matter, so comments, key order and quoting style elsewhere stay as they were.
+YAML (`---`) and TOML (`+++`) both work. Under the tags, the site's other tags show with how often they are used; a
+press adds one. "Now" sets the date to the current time, written the way the date already was. "Hide fields" folds
+them to one line. The front matter block itself folds to a line too, and shows its source when the caret goes in.
+
+**New Post** (mod+alt+n) asks for a title and makes the file. Hugo and Zola posts go in the section of the open post,
+or in `content/posts` (or `content/blog`), and can be a folder with `index.md`, so images sit beside the text. Hexo
+and Jekyll posts start in `_drafts`; the others start with `draft: true`. Hugo's archetype or Hexo's scaffold is used
+when there is one.
+
+**Publish Post** (in the palette, or the "Publish" button on a draft) sets `draft` to false and the date to now. Hexo
+and Jekyll drafts move from `_drafts` into the posts folder (Jekyll's get the date in their name). If `settings.json`
+has a publish command, it runs next in the agent panel, from the site's folder. `{title}`, `{file}` and `{path}` in it
+stand for the post's:
+
+```json
+{ "blog": { "publish": ["sh", "-c", "git add -A && git commit -m 'Publish {title}' && git push"] } }
+```
+
+**Links between posts.** Typing `[[` in a post, or mod+alt+k, lists the site's posts. Picking one writes a link the
+generator resolves: `{{< ref "posts/a.md" >}}` in Hugo, `@/blog/a.md` in Zola, `{% post_link a %}` in Hexo,
+`{% post_url 2026-01-02-a %}` in Jekyll, and a relative path elsewhere.
+
+**Shortcodes.** Hugo's `{{< >}}` and `{{% %}}`, and Liquid's and Zola's `{% %}` and `{{ }}`, are kept exactly as
+written, so saving never escapes a `<` or `_` inside them. A paragraph that holds only shortcodes shows as source.
+Insert Shortcode (mod+alt+t) lists the generator's own shortcodes along with the site's and its themes'
+(`layouts/shortcodes`, `templates/shortcodes`, `_includes`), and puts one in at the caret. One with a closing tag
+gets a line of its own for the text in between.
+
+**The summary divider** (mod+alt+m) puts in the generator's marker: `<!--more-->` (Hugo, Jekyll), `<!-- more -->`
+(Hexo, Zola) or `<!-- truncate -->` (Docusaurus). It shows as a rule labelled "Summary ends here".
+
+**Images** pasted or dropped into a post go where the site serves them. A Hugo or Zola page bundle keeps them beside
+`index.md`. Any other Hugo or Zola post puts them in `static/images/<post>/` and links them as `/images/<post>/a.png`.
+Hexo uses the post's asset folder when `post_asset_folder` is on, and `source/images/<post>/` when it is off. Jekyll
+uses `assets/images/<post>/`. Links that start with `/` show the image from those folders.
+
+**The posts list** ("Show Posts", or the Posts tab of the sidebar) lists the site's posts, newest first, with date,
+draft state and tags. Type in its filter to narrow it: words match titles, `#tag` matches a tag, and `draft` shows
+drafts. The status line's right end counts the words and reading time of the text, leaving out front matter and
+shortcodes.
 
 ## Find and replace
 

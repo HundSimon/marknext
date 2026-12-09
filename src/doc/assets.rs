@@ -1,7 +1,7 @@
 //! Images that come into a document from outside (pasted, dropped, picked)
-//! go in an `assets` folder next to it, linked by a relative path, so the
-//! document and its images move together. An image already in the
-//! document's folder or under it is linked where it is.
+//! go where the document's site serves them ([`ImageTarget`]): an `assets`
+//! folder next to it outside a site, linked relatively. An image already
+//! where the link can reach is linked where it is.
 
 use std::{
     io,
@@ -9,7 +9,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const FOLDER: &str = "assets";
+use crate::blog::ImageTarget;
 const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif"];
 
 pub fn is_image(path: &Path) -> bool {
@@ -68,15 +68,14 @@ fn free_name(dir: &Path, name: &str) -> PathBuf {
         .expect("some name is free")
 }
 
-/// The link from `folder` to `path`, with `/` between parts.
-fn link(folder: &Path, path: &Path) -> String {
-    let relative = path.strip_prefix(folder).unwrap_or(path);
-    relative.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("/")
+/// The link to `path`, which is in the target's folder.
+fn link(target: &ImageTarget, path: &Path) -> io::Result<String> {
+    target.link(path).ok_or_else(|| io::Error::other(format!("{} is outside {}", path.display(), target.base.display())))
 }
 
 /// Writes `bytes` (an image pasted as data, named `name`, of type `mime`)
-/// into the assets folder; the link to it.
-pub fn store(folder: &Path, name: &str, mime: &str, bytes: &[u8]) -> io::Result<String> {
+/// into the target's folder; the link to it.
+pub fn store(target: &ImageTarget, name: &str, mime: &str, bytes: &[u8]) -> io::Result<String> {
     let mut name = clean(name);
     // A screenshot comes as `image.png`: give it a name of its own.
     if name.is_empty() || name.starts_with("image.") || !name.contains('.') {
@@ -84,26 +83,25 @@ pub fn store(folder: &Path, name: &str, mime: &str, bytes: &[u8]) -> io::Result<
         let secs = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         name = format!("pasted-{secs}.{}", clean(ext));
     }
-    let dir = folder.join(FOLDER);
-    std::fs::create_dir_all(&dir)?;
-    let path = free_name(&dir, &name);
+    std::fs::create_dir_all(&target.dir)?;
+    let path = free_name(&target.dir, &name);
     crate::doc::disk::write_atomic(&path, bytes)?;
-    Ok(link(folder, &path))
+    link(target, &path)
 }
 
-/// Links the image file `source`: where it is when it is under `folder`,
-/// else copied into the assets folder.
-pub fn bring_in(folder: &Path, source: &Path) -> io::Result<String> {
+/// Links the image file `source`: where it is when the target's links can
+/// reach it (under the document's folder, or the folder a site serves),
+/// else copied into the target's folder.
+pub fn bring_in(target: &ImageTarget, source: &Path) -> io::Result<String> {
     let source = std::path::absolute(source)?;
-    if source.starts_with(folder) {
-        return Ok(link(folder, &source));
+    if source.starts_with(&target.base) {
+        return link(target, &source);
     }
     let name = source.file_name().map(|n| clean(&n.to_string_lossy())).filter(|n| !n.is_empty()).unwrap_or_else(|| "image.png".into());
-    let dir = folder.join(FOLDER);
-    std::fs::create_dir_all(&dir)?;
-    let path = free_name(&dir, &name);
+    std::fs::create_dir_all(&target.dir)?;
+    let path = free_name(&target.dir, &name);
     std::fs::copy(&source, &path)?;
-    Ok(link(folder, &path))
+    link(target, &path)
 }
 
 #[cfg(test)]
@@ -122,16 +120,22 @@ mod tests {
     fn images_land_in_assets_under_free_names() {
         let dir = std::env::temp_dir().join(format!("marknext-assets-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("sub")).unwrap();
-        let first = store(&dir, "cat photo.png", "image/png", b"x").unwrap();
-        let second = store(&dir, "cat photo.png", "image/png", b"y").unwrap();
+        let target = ImageTarget::beside(&dir.join("note.md"));
+        let first = store(&target, "cat photo.png", "image/png", b"x").unwrap();
+        let second = store(&target, "cat photo.png", "image/png", b"y").unwrap();
         assert_eq!((first.as_str(), second.as_str()), ("assets/cat-photo.png", "assets/cat-photo-2.png"));
-        assert!(store(&dir, "image.png", "image/png", b"z").unwrap().starts_with("assets/pasted-"));
+        assert!(store(&target, "image.png", "image/png", b"z").unwrap().starts_with("assets/pasted-"));
         std::fs::write(dir.join("sub/here.png"), b"h").unwrap();
-        assert_eq!(bring_in(&dir, &dir.join("sub/here.png")).unwrap(), "sub/here.png");
+        assert_eq!(bring_in(&target, &dir.join("sub/here.png")).unwrap(), "sub/here.png");
         let outside = std::env::temp_dir().join(format!("marknext-outside-{}.png", std::process::id()));
         std::fs::write(&outside, b"o").unwrap();
-        let linked = bring_in(&dir, &outside).unwrap();
+        let linked = bring_in(&target, &outside).unwrap();
         assert!(linked.starts_with("assets/marknext-outside-") && dir.join(&linked).is_file());
+        // A site's root-served folder: copied there, linked from the root.
+        let served = ImageTarget { dir: dir.join("static/images/post"), base: dir.join("static"), prefix: "/".into() };
+        let linked = bring_in(&served, &outside).unwrap();
+        assert!(linked.starts_with("/images/post/marknext-outside-"), "{linked}");
+        assert!(dir.join("static").join(linked.trim_start_matches('/')).is_file());
         std::fs::remove_dir_all(dir).unwrap();
         std::fs::remove_file(outside).unwrap();
     }

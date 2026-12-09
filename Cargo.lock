@@ -1783,6 +1783,8 @@ dependencies = [
 name = "nsh-app-marknext"
 version = "0.1.0"
 dependencies = [
+ "chrono",
+ "libc",
  "log",
  "markdown",
  "nsh-base",

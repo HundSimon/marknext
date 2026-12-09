@@ -50,7 +50,31 @@ pub mod raw_kind {
     pub const HTML: &str = "html";
     pub const DEFINITION: &str = "definition";
     pub const FOOTNOTE: &str = "footnote";
+    /// A site generator's template tags: a paragraph of shortcodes alone,
+    /// or one in a line of text.
+    pub const SHORTCODE: &str = "shortcode";
+    /// The comment that ends a post's summary (`<!--more-->`).
+    pub const SUMMARY: &str = "summary";
     pub const OTHER: &str = "other";
+
+    /// Whether `html` is a summary divider of a generator.
+    pub fn is_summary(html: &str) -> bool {
+        let inner = html.trim().strip_prefix("<!--").and_then(|s| s.strip_suffix("-->")).map(str::trim);
+        matches!(inner, Some("more" | "truncate" | "excerpt"))
+    }
+}
+
+/// `source` with its backslash escapes taken out, as text.
+fn unescape(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    let mut chars = source.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' && chars.peek().is_some_and(|n| n.is_ascii_punctuation()) {
+            continue;
+        }
+        out.push(c);
+    }
+    out
 }
 
 pub struct Reader<'a> {
@@ -83,7 +107,9 @@ impl Reader<'_> {
             mdast::Node::Yaml(_) => return raw(raw_kind::FRONT_MATTER, Some("yaml")),
             mdast::Node::Toml(_) => return raw(raw_kind::FRONT_MATTER, Some("toml")),
             mdast::Node::Math(_) => return raw(raw_kind::MATH, Some("latex")),
+            mdast::Node::Html(h) if raw_kind::is_summary(&h.value) => return raw(raw_kind::SUMMARY, Some("html")),
             mdast::Node::Html(_) => return raw(raw_kind::HTML, Some("html")),
+            mdast::Node::Paragraph(_) if crate::blog::shortcodes::only_tags(self.source(node)) => return raw(raw_kind::SHORTCODE, None),
             mdast::Node::Definition(_) => return raw(raw_kind::DEFINITION, None),
             mdast::Node::FootnoteDefinition(_) => return raw(raw_kind::FOOTNOTE, Some("markdown")),
             mdast::Node::Paragraph(p) => self.node("paragraph", Attrs::new(), self.inlines(&p.children, &[])),
@@ -224,8 +250,70 @@ impl Reader<'_> {
     }
 
     pub fn inlines(&self, nodes: &[mdast::Node], marks: &[Mark]) -> Vec<Node> {
+        let plain = |n: &mdast::Node| matches!(n, mdast::Node::Text(_) | mdast::Node::Html(_));
         let mut out = Vec::new();
-        for node in nodes {
+        let mut i = 0;
+        while i < nodes.len() {
+            if plain(&nodes[i]) {
+                let start = i;
+                while i < nodes.len() && plain(&nodes[i]) {
+                    i += 1;
+                }
+                self.plain_run(&nodes[start..i], marks, &mut out);
+            } else {
+                self.inline(&nodes[i], marks, &mut out);
+                i += 1;
+            }
+        }
+        out
+    }
+
+    /// Text and inline HTML side by side, with the template tags in them
+    /// (`{{< ref "a.md" >}}`, which the parser reads as text and HTML)
+    /// taken out as raw source.
+    fn plain_run(&self, nodes: &[mdast::Node], marks: &[Mark], out: &mut Vec<Node>) {
+        let ranges: Option<Vec<(usize, usize)>> = nodes.iter().map(|n| n.position().map(|p| (p.start.offset, p.end.offset))).collect();
+        let found = ranges.as_ref().and_then(|r| {
+            let (from, to) = (r.first()?.0, r.last()?.1);
+            let found: Vec<(usize, usize)> =
+                crate::blog::shortcodes::spans(&self.text[from..to]).into_iter().map(|(a, b)| (a + from, b + from)).collect();
+            (!found.is_empty()).then_some(found)
+        });
+        let (Some(ranges), Some(found)) = (ranges, found) else {
+            for node in nodes {
+                self.inline(node, marks, out);
+            }
+            return;
+        };
+        // The nodes, or the parts of them, between `from` and `to`.
+        let segment = |from: usize, to: usize, out: &mut Vec<Node>| {
+            for (node, &(start, end)) in nodes.iter().zip(&ranges) {
+                let (a, b) = (start.max(from), end.min(to));
+                if a >= b {
+                    continue;
+                }
+                if (a, b) == (start, end) {
+                    self.inline(node, marks, out);
+                } else if matches!(node, mdast::Node::Text(_)) {
+                    out.extend(self.text(&unescape(&self.text[a..b]), marks));
+                } else {
+                    let html = self.with(marks, self.mark(RAW_INLINE, attrs(&[("kind", Value::from("html"))])));
+                    out.extend(self.text(&self.text[a..b], &html));
+                }
+            }
+        };
+        let tag = self.with(marks, self.mark(RAW_INLINE, attrs(&[("kind", Value::from(raw_kind::SHORTCODE))])));
+        let mut at = ranges[0].0;
+        for (from, to) in found {
+            segment(at, from, out);
+            out.extend(self.text(&self.text[from..to], &tag));
+            at = to;
+        }
+        segment(at, ranges[ranges.len() - 1].1, out);
+    }
+
+    fn inline(&self, node: &mdast::Node, marks: &[Mark], out: &mut Vec<Node>) {
+        {
             match node {
                 mdast::Node::Text(t) => out.extend(self.text(&t.value, marks)),
                 mdast::Node::Emphasis(e) => {
@@ -258,7 +346,7 @@ impl Reader<'_> {
                 mdast::Node::LinkReference(l) => {
                     let Some(def) = self.definitions.get(&normalize_label(&l.identifier)) else {
                         out.extend(self.raw_inline(node, marks));
-                        continue;
+                        return;
                     };
                     let label = l.label.as_deref().unwrap_or(&l.identifier);
                     let mut a = attrs(&[("href", Value::from(def.url.as_str())), ("title", opt(def.title.as_deref()))]);
@@ -275,7 +363,7 @@ impl Reader<'_> {
                 mdast::Node::ImageReference(i) => {
                     let Some(def) = self.definitions.get(&normalize_label(&i.identifier)) else {
                         out.extend(self.raw_inline(node, marks));
-                        continue;
+                        return;
                     };
                     let label = i.label.as_deref().unwrap_or(&i.identifier);
                     let mut a = attrs(&[("src", Value::from(def.url.as_str())), ("alt", Value::from(i.alt.as_str())), ("title", opt(def.title.as_deref()))]);
@@ -295,6 +383,5 @@ impl Reader<'_> {
                 _ => out.extend(self.raw_inline(node, marks)),
             }
         }
-        out
     }
 }

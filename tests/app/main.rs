@@ -6,6 +6,7 @@
 //! clean up after themselves.
 
 mod agents_spike;
+mod blog;
 mod draft;
 mod hygiene;
 mod perf_spike;
@@ -550,10 +551,12 @@ fn the_sidebar_shows_the_folder_and_the_outline() {
     app.type_text("id:document", "").unwrap();
     app.press_key("ctrl+shift+l").unwrap();
     assert!(until(&mut app, Duration::from_secs(5), |a| shows(a, "sub")), "{:?}", app.screen().texts());
+    let titles = |app: &Headless| app.screen().texts().iter().filter(|t| **t == "Title").count();
+    let before = titles(&app);
     app.press("id:sidebar-outline").unwrap();
     app.settle();
-    let titles = app.screen().texts().iter().filter(|t| **t == "Title").count();
-    assert_eq!(titles, 2, "{:?}", app.screen().texts());
+    // The heading, once more in the outline.
+    assert_eq!(titles(&app), before + 1, "{:?}", app.screen().texts());
 }
 
 #[test]

@@ -1,0 +1,169 @@
+//! Writing for a blog: the post's fields, the posts list, new posts,
+//! links between posts, shortcodes and publishing, on small sites made
+//! for each test.
+
+use std::{path::PathBuf, time::Duration};
+
+use nsh_app_marknext::startup;
+use nsh_testing::Headless;
+
+use crate::{TempDir, shows, start_headless, until};
+
+/// A site of `files` (`path=text`), opened at `open`.
+struct Site {
+    app: Headless,
+    root: PathBuf,
+    _dir: TempDir,
+}
+
+impl Site {
+    fn new(tag: &str, files: &[(&str, &str)], open: &str) -> Site {
+        let dir = TempDir::new(tag);
+        let root = dir.path().join("site");
+        for (name, text) in files {
+            let path = root.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let args = startup::Args { file: Some(root.join(open)), help: false, config_dir: None };
+        let mut app = start_headless(args, dir.path().join("data"), true);
+        app.wait_for("Ready").unwrap();
+        Site { app, root, _dir: dir }
+    }
+
+    fn read(&self, path: &str) -> String {
+        std::fs::read_to_string(self.root.join(path)).unwrap_or_default()
+    }
+
+    /// Waits for background work (the posts list) until `done` holds.
+    fn until(&mut self, done: impl FnMut(&Headless) -> bool) -> bool {
+        until(&mut self.app, Duration::from_secs(5), done)
+    }
+
+    fn command(&mut self, name: &str) {
+        self.app.press_key("ctrl+shift+p").unwrap();
+        self.app.settle();
+        self.app.type_text("id:palette", name).unwrap();
+        self.app.settle();
+        self.app.press_key("enter").unwrap();
+        self.app.settle();
+    }
+
+    fn texts(&self) -> Vec<String> {
+        self.app.screen().texts().into_iter().map(str::to_owned).collect()
+    }
+}
+
+fn hugo(tag: &str) -> Site {
+    Site::new(
+        tag,
+        &[
+            ("hugo.toml", "baseURL = 'https://example.org/'\n"),
+            ("content/posts/hello.md", "---\ntitle: Hello\ndate: 2026-01-02T10:00:00+08:00\ndraft: true\ntags:\n  - rust\n---\n\nFirst words here.\n"),
+            ("content/posts/older.md", "---\ntitle: Older post\ndate: 2025-05-06\ntags: [rust, go]\n---\n\nOld.\n"),
+        ],
+        "content/posts/hello.md",
+    )
+}
+
+#[test]
+fn a_hugo_post_shows_its_fields_and_words() {
+    let mut site = hugo("blog-fields");
+    assert!(site.until(|a| shows(a, "Hugo post")), "{:?}", site.texts());
+    assert!(shows(&site.app, "Draft"), "{:?}", site.texts());
+    assert!(shows(&site.app, "3 words · 1 min read"), "{:?}", site.texts());
+    // The site's tags the post lacks are offered.
+    assert!(site.until(|a| shows(a, "go 1")), "{:?}", site.texts());
+
+    site.app.type_text("id:post-title", " again").unwrap();
+    site.app.fast_forward(Duration::from_millis(1100)).unwrap();
+    assert!(site.read("content/posts/hello.md").starts_with("---\ntitle: Hello again\n"), "{}", site.read("content/posts/hello.md"));
+
+    site.app.press("id:tag-go").unwrap();
+    site.app.press("id:post-draft").unwrap();
+    site.app.fast_forward(Duration::from_millis(1100)).unwrap();
+    let text = site.read("content/posts/hello.md");
+    assert!(text.contains("draft: false\ntags:\n  - rust\n  - go\n---\n\nFirst words here.\n"), "{text}");
+}
+
+#[test]
+fn new_posts_are_made_from_the_palette_and_listed() {
+    let mut site = hugo("blog-new");
+    site.command("New Post");
+    site.app.type_text("id:palette", "My Second Post").unwrap();
+    site.app.settle();
+    site.app.press_key("enter").unwrap();
+    site.app.settle();
+    let text = site.read("content/posts/my-second-post.md");
+    assert!(text.starts_with("---\ntitle: My Second Post\ndate: "), "{text}");
+    assert!(text.contains("\ndraft: true\ntags: []\n---\n"), "{text}");
+    assert!(site.until(|a| shows(a, "my-second-post.md")), "{:?}", site.texts());
+
+    site.command("Show Posts");
+    assert!(site.until(|a| shows(a, "Older post")), "{:?}", site.texts());
+    assert!(shows(&site.app, "My Second Post"), "{:?}", site.texts());
+}
+
+#[test]
+fn double_brackets_link_another_post() {
+    let mut site = hugo("blog-link");
+    assert!(site.until(|a| shows(a, "Hugo post")), "{:?}", site.texts());
+    site.app.type_text("id:document", "").unwrap();
+    site.app.press_key("ctrl+end").unwrap();
+    site.app.type_text("id:document", " See [[").unwrap();
+    assert!(site.until(|a| shows(a, "Older post  ·  2025-05-06")), "{:?}", site.texts());
+    site.app.type_text("id:palette", "old").unwrap();
+    site.app.settle();
+    site.app.press_key("enter").unwrap();
+    site.app.settle();
+    site.app.press_key("ctrl+s").unwrap();
+    site.app.settle();
+    let text = site.read("content/posts/hello.md");
+    assert!(text.ends_with("First words here. See [Older post]({{< ref \"posts/older.md\" >}})\n"), "{text}");
+}
+
+#[test]
+fn shortcodes_and_the_summary_divider_go_in() {
+    let mut site = hugo("blog-codes");
+    site.app.type_text("id:document", "").unwrap();
+    site.app.press_key("ctrl+end").unwrap();
+    site.app.press_key("ctrl+alt+m").unwrap();
+    site.app.settle();
+    site.app.press_key("ctrl+alt+t").unwrap();
+    site.app.settle();
+    site.app.type_text("id:palette", "youtube").unwrap();
+    site.app.settle();
+    site.app.press_key("enter").unwrap();
+    site.app.settle();
+    site.app.type_text("id:document", "abc123").unwrap();
+    site.app.press_key("ctrl+s").unwrap();
+    site.app.settle();
+    let text = site.read("content/posts/hello.md");
+    assert!(text.ends_with("First words here.\n\n<!--more-->\n\n{{< youtube abc123 >}}\n"), "{text}");
+}
+
+#[test]
+fn publishing_a_jekyll_draft_moves_it_into_the_posts() {
+    let mut site = Site::new(
+        "blog-publish",
+        &[("_config.yml", "title: Blog\n"), ("_posts/2026-01-01-first.md", "---\ntitle: First\n---\n\nHi.\n"), ("_drafts/idea.md", "---\ntitle: An idea\n---\n\nThinking.\n")],
+        "_drafts/idea.md",
+    );
+    assert!(site.until(|a| shows(a, "Jekyll post")), "{:?}", site.texts());
+    assert!(shows(&site.app, "In the drafts folder"), "{:?}", site.texts());
+    site.command("Publish Post");
+    assert!(site.until(|a| a.screen().texts().iter().any(|t| t.starts_with("Published An idea"))), "{:?}", site.texts());
+    assert!(!site.root.join("_drafts/idea.md").exists());
+    let posts: Vec<PathBuf> = std::fs::read_dir(site.root.join("_posts")).unwrap().flatten().map(|e| e.path()).collect();
+    let moved = posts.iter().find(|p| p.to_string_lossy().ends_with("-idea.md")).unwrap_or_else(|| panic!("{posts:?}"));
+    let text = std::fs::read_to_string(moved).unwrap();
+    assert!(text.starts_with("---\ntitle: An idea\ndate: "), "{text}");
+    assert!(shows(&site.app, &moved.file_name().unwrap().to_string_lossy()), "{:?}", site.texts());
+}
+
+#[test]
+fn a_document_in_no_blog_has_no_blog_fields() {
+    let site = Site::new("blog-none", &[("notes/plain.md", "# Plain\n\nJust notes.\n")], "notes/plain.md");
+    assert!(!shows(&site.app, "Edit fields") && !shows(&site.app, "Hide fields"), "{:?}", site.texts());
+    assert!(shows(&site.app, "3 words · 1 min read"), "{:?}", site.texts());
+}

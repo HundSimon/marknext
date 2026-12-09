@@ -108,6 +108,13 @@ impl Panel {
         self.active.set(Some(id));
     }
 
+    /// Starts `profile` in `cwd` in a new tab and shows it.
+    pub fn open_in(&self, profile: &Profile, cwd: &std::path::Path) {
+        let before = self.cwd.replace(Some(cwd.to_path_buf()));
+        self.open(profile);
+        *self.cwd.borrow_mut() = before;
+    }
+
     pub fn profile(&self, name: &str) -> Option<&Profile> {
         self.profiles.iter().find(|p| p.name == name)
     }

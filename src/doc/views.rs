@@ -9,7 +9,7 @@
 
 use std::{
     collections::BTreeMap,
-    path::{Path, PathBuf},
+    path::Path,
     sync::Arc,
 };
 
@@ -30,12 +30,12 @@ use crate::markdown::{RAW_BLOCK, raw_kind};
 /// The class the math block the caret is in gets.
 const EDITING: &str = "marknext-editing ring-1 ring-border";
 
-/// The document's folder, as it is when asked.
-pub type Folder = Arc<dyn Fn() -> Option<PathBuf> + Send + Sync>;
+/// The URL an image's `src` shows, for the document as it is when asked.
+pub type Resolve = Arc<dyn Fn(&str) -> String + Send + Sync>;
 
-/// The node views of a document in `folder`.
-pub fn node_views(folder: Folder) -> NodeViews {
-    NodeViews::new().with("image", Arc::new(ImageView { folder })).with(RAW_BLOCK, Arc::new(RawView))
+/// The node views of a document whose images `resolve` finds.
+pub fn node_views(resolve: Resolve) -> NodeViews {
+    NodeViews::new().with("image", Arc::new(ImageView { resolve })).with(RAW_BLOCK, Arc::new(RawView))
 }
 
 /// A `file://` URL of `path`, its bytes outside the unreserved set escaped.
@@ -82,7 +82,7 @@ pub fn resolve(src: &str, folder: Option<&Path>) -> String {
 }
 
 struct ImageView {
-    folder: Folder,
+    resolve: Resolve,
 }
 
 impl NodeView for ImageView {
@@ -90,7 +90,7 @@ impl NodeView for ImageView {
         let attrs = node.attrs();
         let src = attrs.get("src").and_then(Value::as_str).unwrap_or_default();
         let alt = attrs.get("alt").and_then(Value::as_str).unwrap_or_default().to_owned();
-        let url = resolve(src, (self.folder)().as_deref());
+        let url = (self.resolve)(src);
         let natural = signal(None::<(f32, f32)>);
         let failed = signal(false);
         if !src.is_empty() {
@@ -126,8 +126,33 @@ impl NodeView for ImageView {
 
 struct RawView;
 
-fn is_math(node: &Node) -> bool {
-    node.attrs().get("kind").and_then(Value::as_str) == Some(raw_kind::MATH)
+fn kind(node: &Node) -> Option<&str> {
+    node.attrs().get("kind").and_then(Value::as_str)
+}
+
+/// Raw blocks that show something other than their source while the caret
+/// is elsewhere: math typeset, front matter summed up in a line, the
+/// summary divider as a rule.
+fn folds(node: &Node) -> bool {
+    matches!(kind(node), Some(raw_kind::MATH | raw_kind::FRONT_MATTER | raw_kind::SUMMARY))
+}
+
+/// What front matter says in one line: its title and how many keys it has.
+fn front_matter_line(text: &str) -> String {
+    match crate::blog::frontmatter::FrontMatter::parse(text) {
+        Some(fm) => {
+            let title = fm.get("title").map(|t| t.text()).filter(|t| !t.is_empty());
+            let keys = match fm.len() {
+                1 => "1 key".to_owned(),
+                n => format!("{n} keys"),
+            };
+            match title {
+                Some(title) => format!("Front matter · {title} · {keys}"),
+                None => format!("Front matter · {keys}"),
+            }
+        }
+        None => "Front matter".to_owned(),
+    }
 }
 
 impl NodeView for RawView {
@@ -138,9 +163,10 @@ impl NodeView for RawView {
             Some(content) => source.child(content),
             None => source,
         };
-        if !is_math(node) {
+        if !folds(node) {
             return source.into_element();
         }
+        let shown_kind = kind(node).unwrap_or_default().to_owned();
         let (current, decorations) = (cx.node(), cx.decorations());
         let editing = move || {
             decorations.get().iter().any(|d| match &d.kind {
@@ -160,16 +186,39 @@ impl NodeView for RawView {
             let _ = session.dispatch(tr);
             session.focus();
         };
+        let muted = move || nsh_base::theme().muted_foreground;
+        let folded: AnyElement = match shown_kind.as_str() {
+            raw_kind::FRONT_MATTER => view()
+                .flex_row()
+                .on_press(edit)
+                .test_id("front-matter-line")
+                .child(text(move || front_matter_line(&current.get().text_content())).text_xs().truncate().text_color(muted))
+                .into_element(),
+            raw_kind::SUMMARY => {
+                let rule = || view().flex_1().h(px(1.0)).bg(move || nsh_base::theme().border);
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .on_press(edit)
+                    .child(rule())
+                    .child(text("Summary ends here").text_xs().text_color(muted))
+                    .child(rule())
+                    .into_element()
+            }
+            _ => view()
+                .items_center()
+                .on_press(edit)
+                .child(text_view().markdown(move || Some(SharedString::from(current.get().text_content()))).options(options))
+                .into_element(),
+        };
+        // Math shows its formula under the source being edited; the others
+        // show either.
+        let math = shown_kind == raw_kind::MATH;
         view()
             .gap_2()
             .child(source.app_class(move || SharedString::from(if editing() { "" } else { "hidden" })))
-            .child(
-                view().items_center().on_press(edit).child(
-                    text_view()
-                        .markdown(move || Some(SharedString::from(current.get().text_content())))
-                        .options(options.clone()),
-                ),
-            )
+            .child(view().app_class(move || SharedString::from(if math || !editing() { "" } else { "hidden" })).child(folded))
             .into_element()
     }
 
@@ -184,7 +233,8 @@ impl NodeView for RawView {
     }
 }
 
-/// Marks the math block the caret is in, so it shows its source.
+/// Marks the raw block that folds (math, front matter, the summary
+/// divider) the caret is in, so it shows its source.
 struct Editing;
 
 fn key() -> PluginKey {
@@ -200,7 +250,7 @@ impl PluginSpec for Editing {
         let head = state.selection().resolved_head();
         let depth = (1..=head.depth).rev().find(|&d| {
             let node = head.node(d);
-            node.ty().name() == RAW_BLOCK && is_math(node)
+            node.ty().name() == RAW_BLOCK && folds(node)
         })?;
         let attrs = BTreeMap::from([("class".to_owned(), json!(EDITING))]);
         Some(DecorationSet::create(state.doc(), vec![Decoration::node(head.before(depth), head.after(depth), attrs)]))

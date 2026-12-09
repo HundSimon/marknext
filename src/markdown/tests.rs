@@ -184,3 +184,35 @@ fn lines_give_each_block_its_place_in_the_text() {
         [(RAW_BLOCK.to_owned(), 1, 3), ("heading".to_owned(), 5, 5), ("bulletList".to_owned(), 7, 8), ("paragraph".to_owned(), 11, 11)]
     );
 }
+
+#[test]
+fn template_tags_are_kept_as_written() {
+    let schema = schema();
+    let (_, text) = corpus().into_iter().find(|(n, _)| n == "shortcodes.md").unwrap();
+    let (doc, _) = parse(&schema, &text).unwrap();
+    let kinds: Vec<String> = doc
+        .content()
+        .iter()
+        .map(|n| match n.attrs().get("kind").and_then(Value::as_str) {
+            Some(kind) if n.ty().name() == RAW_BLOCK => kind.to_owned(),
+            _ => n.ty().name().to_owned(),
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        // A paired tag around Markdown is a paragraph: its tags raw, the
+        // text between them rich.
+        ["frontMatter", "paragraph", "summary", "shortcode", "paragraph", "paragraph", "shortcode", "paragraph", "paragraph", "summary", "paragraph"]
+    );
+    // Written fresh, as an edit writes a block, every tag in a paragraph
+    // comes out as it was: no escaped `<`, `_` or `*`.
+    let (definitions_text, definitions) = definitions(&doc);
+    for index in [1, 4, 5, 7, 8, 10] {
+        let node = doc.child(index);
+        let written = write::write_block(&schema, node, &definitions, &definitions_text);
+        assert!(text.contains(&written), "block {index} was written as {written:?}");
+    }
+    // A tag inside code stays code.
+    let code = doc.child(8).content().iter().find(|n| n.marks().iter().any(|m| m.ty.name() == "code")).map(|n| n.text_content());
+    assert_eq!(code.as_deref(), Some("{{ code }}"));
+}

@@ -127,6 +127,13 @@ pub const COMMANDS: &[Spec] = &[
     global("ai::ApplyOther", "AI: Put In the Reply the Other Way", "AI", &[]),
     global("ai::Cancel", "AI: Discard the Reply", "AI", &[]),
     document("agent::SendSelection", "Send Selection to Agent", "Agent", &["mod+alt+s"]),
+    document("blog::NewPost", "New Post…", "Blog", &["mod+alt+n"]),
+    document("blog::Publish", "Publish Post", "Blog", &[]),
+    document("blog::LinkPost", "Link to Post…", "Blog", &["mod+alt+k"]),
+    document("blog::InsertShortcode", "Insert Shortcode…", "Blog", &["mod+alt+t"]),
+    document("blog::InsertSummary", "Insert Summary Divider", "Blog", &["mod+alt+m"]),
+    global("blog::ToggleFrontMatter", "Show or Hide the Post's Fields", "Blog", &[]),
+    global("view::ShowPosts", "Show Posts", "View", &[]),
 ];
 
 /// Keys that differ on macOS: Cmd+H hides the app there, and

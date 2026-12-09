@@ -268,6 +268,11 @@ pub(super) fn settings_dialog(ctx: &Ctx) -> impl Fn() -> AnyElement + 'static {
             ));
         }
 
+        let site_text = match ctx.site.get_untracked() {
+            Some(site) => format!("{} at {}", site.kind.name(), site.root.display()),
+            None => "None: open a file or folder of a blog".to_owned(),
+        };
+        let publish_text = if ctx.publish_command.is_empty() { "Nothing yet".to_owned() } else { ctx.publish_command.join(" ") };
         let (edit_settings, edit_keymap, done, cancel) = (ctx.clone(), ctx.clone(), ctx.clone(), ctx.clone());
         let status = ctx.status;
         dialog()
@@ -306,6 +311,13 @@ pub(super) fn settings_dialog(ctx: &Ctx) -> impl Fn() -> AnyElement + 'static {
                         .child(row("Agent panel text", "The size of the text in agent terminals.", agent_text))
                         .child(section("AI actions"))
                         .child(row("Run with", "The command Ask AI and the AI: actions use.", runner_choices))
+                        .child(section("Blog"))
+                        .child(row("Site", "Found from the open file or folder.", text(site_text).test_id("settings:site").text_xs().max_w(px(300.0)).truncate()))
+                        .child(row(
+                            "Publish runs",
+                            "After Publish Post, in the agent panel, from the site's folder: \"blog\": { \"publish\": [...] } in settings.json.",
+                            text(publish_text).text_xs().max_w(px(300.0)).truncate(),
+                        ))
                         .child(section("In the files"))
                         .child(row(
                             "More settings",

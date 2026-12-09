@@ -2,6 +2,7 @@
 //! document. `docs/PLAN.md` has the design.
 
 pub mod agent;
+pub mod blog;
 pub mod commands;
 pub mod doc;
 pub mod logger;

@@ -10,6 +10,7 @@ use std::{
     time::Duration,
 };
 
+mod blog;
 mod preferences;
 
 use nsh_base::{
@@ -75,6 +76,12 @@ enum PaletteMode {
     Agents,
     /// An instruction for the AI, or one of its actions.
     Ask,
+    /// The title of a new post.
+    NewPost,
+    /// The site's posts, to link one.
+    LinkPost,
+    /// The site's shortcodes.
+    Shortcodes,
 }
 
 /// What the sidebar shows.
@@ -82,6 +89,8 @@ enum PaletteMode {
 enum Sidebar {
     Files,
     Outline,
+    /// The blog's posts.
+    Posts,
 }
 
 impl Sidebar {
@@ -89,6 +98,7 @@ impl Sidebar {
         match self {
             Sidebar::Files => "files",
             Sidebar::Outline => "outline",
+            Sidebar::Posts => "posts",
         }
     }
 }
@@ -195,6 +205,27 @@ struct Ctx {
     appearance: Signal<Appearance>,
     /// The runner AI actions use, by name; `None` is the first installed.
     ai_runner: Signal<Option<String>>,
+    /// The blog the document (or the open folder) is in.
+    site: Signal<Option<crate::blog::Site>>,
+    /// Its posts, the newest first.
+    posts: Signal<Vec<crate::blog::posts::Post>>,
+    /// What the posts list is narrowed to.
+    post_filter: Signal<String>,
+    posts_ref: ComponentRef<nsh_base::Tree>,
+    /// The shortcodes Insert Shortcode lists.
+    shortcodes: Rc<RefCell<Vec<crate::blog::shortcodes::Shortcode>>>,
+    /// The document has front matter.
+    fm_present: Signal<bool>,
+    /// The front matter fields show (else their header alone).
+    fm_open: Signal<bool>,
+    /// Changed to make the fields again from the document.
+    fm_mount: Signal<u64>,
+    /// The front matter the fields last showed or wrote.
+    fm_seen: Rc<RefCell<String>>,
+    /// The words and reading time, for the status line.
+    words: Signal<String>,
+    /// `blog.publish` in settings.json: what Publish Post runs after.
+    publish_command: Rc<Vec<String>>,
 }
 
 impl Ctx {
@@ -206,6 +237,7 @@ impl Ctx {
         self.title.set(self.document.title());
         self.dirty.set(self.document.is_dirty());
         self.conflict.set(self.document.has_conflict());
+        self.update_blog();
         self.update_outline();
         self.update_find_status();
         self.update_hint();
@@ -348,7 +380,11 @@ impl Ctx {
         let ctx = self.clone();
         // A sidebar just shown lays its tree out in the next frame.
         set_timeout(Duration::ZERO, move || {
-            let tree = if ctx.sidebar.get_untracked() == Some(Sidebar::Outline) { &ctx.outline_ref } else { &ctx.files_ref };
+            let tree = match ctx.sidebar.get_untracked() {
+                Some(Sidebar::Outline) => &ctx.outline_ref,
+                Some(Sidebar::Posts) => &ctx.posts_ref,
+                _ => &ctx.files_ref,
+            };
             if let Some(api) = tree.api::<TreeApi>() {
                 api.focus();
             }
@@ -483,14 +519,17 @@ impl Ctx {
         self.update_find_status();
     }
 
-    /// The document's folder, where its images go; says why when it has
-    /// none.
-    fn image_folder(&self) -> Option<PathBuf> {
-        let folder = folder_of(self.document.path());
-        if folder.is_none() {
-            self.say("Save the document first: its images go in an assets folder beside it");
-        }
-        folder
+    /// Where the document's images go: where its site serves them, else
+    /// an `assets` folder beside it; says why when it has no file yet.
+    fn image_folder(&self) -> Option<crate::blog::ImageTarget> {
+        let Some(path) = self.document.path().and_then(|p| std::path::absolute(p).ok()) else {
+            self.say("Save the document first: its images go in a folder beside it");
+            return None;
+        };
+        Some(match self.document.site() {
+            Some(site) => site.image_target(&path),
+            None => crate::blog::ImageTarget::beside(&path),
+        })
     }
 
     /// Puts in images given as links; `at`: where they were dropped.
@@ -893,6 +932,9 @@ impl Ctx {
         self.dirty.set(self.document.is_dirty() || self.source_mode.get_untracked());
         self.update_outline();
         self.update_find_status();
+        if !self.source_mode.get_untracked() {
+            self.update_blog();
+        }
         if let Some(previous) = self.autosave.borrow_mut().take() {
             previous.cancel();
         }
@@ -1132,6 +1174,7 @@ impl Ctx {
             "view::SmallerAgentText" => self.set_agent_text_size(ui::agent_text_step(self.panel.text_size.get_untracked(), -1.0)),
             "view::ResetAgentText" => self.set_agent_text_size(ui::AGENT_TEXT_SIZE),
             "settings::Open" => self.settings_open.set(true),
+            _ if self.run_blog(id) => {}
             "file::RevealSettings" => match self.config_dir.clone() {
                 Some(dir) => {
                     let _ = std::fs::create_dir_all(&dir);
@@ -1306,6 +1349,7 @@ pub fn shell() -> impl IntoElement {
         _ if folder_arg.is_some() => Some(Sidebar::Files),
         Some("files") => Some(Sidebar::Files),
         Some("outline") => Some(Sidebar::Outline),
+        Some("posts") => Some(Sidebar::Posts),
         _ => None,
     };
     let cwd = workspace_root.clone().or_else(|| folder_of(document.path())).or_else(|| std::env::current_dir().ok());
@@ -1317,6 +1361,7 @@ pub fn shell() -> impl IntoElement {
     }
     let (profiles, profile_problems) = profiles::load(settings_value.as_ref());
     let (ai_config, ai_problems) = actions::load(settings_value.as_ref());
+    let (publish_command, publish_problem) = crate::blog::publish_command(settings_value.as_ref());
     // Kept from the last run even when a file was asked for.
     let agent_text_size = session_file
         .as_deref()
@@ -1385,6 +1430,17 @@ pub fn shell() -> impl IntoElement {
         settings_open: signal(false),
         appearance: signal(appearance),
         ai_runner: signal(ai_config.chosen.clone()),
+        site: signal(None),
+        posts: signal(Vec::new()),
+        post_filter: signal(String::new()),
+        posts_ref: component_ref::<nsh_base::Tree>(),
+        shortcodes: Rc::new(RefCell::new(Vec::new())),
+        fm_present: signal(false),
+        fm_open: signal(true),
+        fm_mount: signal(0),
+        fm_seen: Rc::new(RefCell::new(String::new())),
+        words: signal(String::new()),
+        publish_command: Rc::new(publish_command),
     };
 
     // The system the app runs on, as the engine reports it (tests run as
@@ -1394,7 +1450,7 @@ pub fn shell() -> impl IntoElement {
         Some(dir) => commands::load_keymap(&dir.join(settings::KEYMAP_FILE), macos),
         None => commands::keymap(None, macos),
     };
-    let problems: Vec<String> = problems.into_iter().chain(settings_problem).chain(appearance_problem).chain(profile_problems).chain(ai_problems).collect();
+    let problems: Vec<String> = problems.into_iter().chain(settings_problem).chain(appearance_problem).chain(profile_problems).chain(ai_problems).chain(publish_problem).collect();
     for problem in &problems {
         log::warn!("{problem}");
     }
@@ -1541,6 +1597,15 @@ pub fn shell() -> impl IntoElement {
     {
         let ctx = ctx.clone();
         crate::doc::keys::set_hook(Some(Rc::new(move |key: &str| {
+            // `[[` in a blog post links another post.
+            if key == "[[" {
+                if ctx.ai.shown.get_untracked().is_some() || ctx.site.get_untracked().is_none() {
+                    return false;
+                }
+                let ctx = ctx.clone();
+                set_timeout(Duration::ZERO, move || ctx.link_post_palette());
+                return true;
+            }
             // In a table, Ctrl+Enter adds a row and Ctrl+Shift+Backspace
             // takes one away; elsewhere they stay the editor's.
             let table = match key {
@@ -1607,7 +1672,10 @@ pub fn shell() -> impl IntoElement {
                     .chain(ctx.ai.config.borrow().actions.iter().map(|a| CommandItem::new(format!("ai:action:{}", a.name), format!("AI: {}", a.name)).group("AI")))
                     .collect(),
                 PaletteMode::Agents => agent_items("", "Start in a new tab").collect(),
-                PaletteMode::Ask | PaletteMode::Files | PaletteMode::Headings | PaletteMode::Search => Vec::new(),
+                PaletteMode::Shortcodes => ctx.blog_items(mode),
+                PaletteMode::Ask | PaletteMode::Files | PaletteMode::Headings | PaletteMode::Search | PaletteMode::NewPost | PaletteMode::LinkPost => {
+                    Vec::new()
+                }
             };
             let placeholder = match mode {
                 PaletteMode::Commands => "Type a command",
@@ -1616,6 +1684,9 @@ pub fn shell() -> impl IntoElement {
                 PaletteMode::Search => "Search the folder's Markdown files",
                 PaletteMode::Agents => "Start an agent",
                 PaletteMode::Ask => "Tell the AI what to do with this text",
+                PaletteMode::NewPost => "The new post's title",
+                PaletteMode::LinkPost => "Link to a post by its title",
+                PaletteMode::Shortcodes => "Insert a shortcode",
             };
             // Ask mode lists what was typed as an instruction, then the
             // actions it matches.
@@ -1700,8 +1771,12 @@ pub fn shell() -> impl IntoElement {
                         .collect::<Vec<_>>()
                 }
             };
-            let own_items = mode != PaletteMode::Commands && mode != PaletteMode::Agents;
-            let ask = mode == PaletteMode::Ask;
+            let own_items = !matches!(mode, PaletteMode::Commands | PaletteMode::Agents | PaletteMode::Shortcodes);
+            let ask = matches!(mode, PaletteMode::Ask | PaletteMode::NewPost);
+            let blog_items = {
+                let ctx = ctx.clone();
+                move || ctx.blog_items(mode)
+            };
             let on_query = ctx.clone();
             let (close, close_too) = (ctx.clone(), ctx.clone());
             let on_select = ctx.clone();
@@ -1713,6 +1788,7 @@ pub fn shell() -> impl IntoElement {
                             PaletteMode::Files => file_items(),
                             PaletteMode::Headings => heading_items(),
                             PaletteMode::Search => hit_items(),
+                            PaletteMode::NewPost | PaletteMode::LinkPost => blog_items(),
                             _ => items.clone(),
                         })
                         .filterable(!own_items)
@@ -1948,6 +2024,8 @@ pub fn shell() -> impl IntoElement {
                 .into_element()
         }
     };
+    let posts_list = blog::posts_list(&ctx);
+    let fields_panel = blog::fields_panel(&ctx);
     let sidebar_view = {
         let ctx = ctx.clone();
         let area = element_ref();
@@ -1975,8 +2053,23 @@ pub fn shell() -> impl IntoElement {
             .element_ref(&area)
             .border_r_1()
             .border_color(move || theme().border)
-            .child(view().flex_row().px_2().gap_1().child(tab("Files", Sidebar::Files)).child(tab("Outline", Sidebar::Outline)))
-            .child(dynamic(move || if shown.get() == Some(Sidebar::Outline) { untracked(&outline_tree) } else { untracked(&files_tree) }))
+            .child(
+                view().flex_row().px_2().gap_1().child(tab("Files", Sidebar::Files)).child(tab("Outline", Sidebar::Outline)).child(when(
+                    {
+                        let site = ctx.site;
+                        move || site.get().is_some()
+                    },
+                    {
+                        let tab = tab.clone();
+                        move || tab("Posts", Sidebar::Posts)
+                    },
+                )),
+            )
+            .child(dynamic(move || match shown.get() {
+                Some(Sidebar::Outline) => untracked(&outline_tree),
+                Some(Sidebar::Posts) => untracked(&posts_list),
+                _ => untracked(&files_tree),
+            }))
     };
 
     let find_bar = {
@@ -2114,6 +2207,7 @@ pub fn shell() -> impl IntoElement {
                             })
                             .px_8()
                             .child(when(ctx.find.open, find_bar))
+                            .child(dynamic(fields_panel))
                             .child(document_view)
                             .child(dynamic(preview)),
                     ),
@@ -2127,7 +2221,8 @@ pub fn shell() -> impl IntoElement {
                 .px_3()
                 .py_1()
                 .child(text(ctx.status).test_id("status").text_xs().flex_1().truncate().text_color(move || theme().muted_foreground))
-                .child(text({ let hint = ctx.hint; move || hint.get() }).test_id("hint").text_xs().text_color(move || theme().muted_foreground)),
+                .child(text({ let hint = ctx.hint; move || hint.get() }).test_id("hint").text_xs().text_color(move || theme().muted_foreground))
+                .child(text({ let words = ctx.words; move || words.get() }).test_id("words").text_xs().text_color(move || theme().muted_foreground)),
         )
         .child(when(document_focused, document_keys))
         .child(when(ctx.find.open, find_keys))

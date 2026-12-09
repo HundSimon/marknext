@@ -43,6 +43,32 @@ impl PluginSpec for Keys {
         let hook = HOOK.with(|h| h.borrow().clone());
         hook.is_some_and(|hook| hook(name))
     }
+
+    /// `[[` typed in a line of text is offered as `"[["`: when the hook
+    /// takes it, the first `[` is taken out and the second not put in.
+    fn handle_text_input(&self, state: &EditorState, from: usize, to: usize, text: &str, dispatch: &mut dyn FnMut(Transaction)) -> bool {
+        if text != "[" || from != to || from == 0 {
+            return false;
+        }
+        let Ok(at) = state.doc().resolve(from) else { return false };
+        let parent = at.parent();
+        if !matches!(parent.ty().name(), "paragraph" | "heading") || at.parent_offset == 0 {
+            return false;
+        }
+        let before = state.doc().text_between(from - 1, from, None, None);
+        let in_code = at.marks().iter().any(|m| matches!(m.ty.name(), "code" | crate::markdown::RAW_INLINE));
+        if before != "[" || in_code {
+            return false;
+        }
+        let hook = HOOK.with(|h| h.borrow().clone());
+        if !hook.is_some_and(|hook| hook("[[")) {
+            return false;
+        }
+        let mut tr = state.tr();
+        tr.insert_text("", Some(from - 1), Some(from));
+        dispatch(tr);
+        true
+    }
 }
 
 pub fn plugin() -> Plugin {
