@@ -622,6 +622,38 @@ fn the_agent_panel_text_gets_larger_and_smaller() {
     assert!(shows(&app, "sized-2"), "{:?}", app.screen().texts());
 }
 
+#[test]
+fn the_agent_terminal_is_measured_again_when_its_text_size_changes() {
+    let mut app = start_manual();
+    app.press_key("ctrl+`").unwrap();
+    app.settle();
+    app.type_text("id:agent-terminal-1", "echo before-$(stty size | tr ' ' x); echo before-done\r").unwrap();
+    app.wait_for_within("before-done", Duration::from_secs(10)).unwrap();
+    let before = grid(&app, "before-");
+    for _ in 0..4 {
+        app.press_key("ctrl+alt+-").unwrap();
+        app.settle();
+    }
+    app.fast_forward(Duration::from_millis(200)).unwrap();
+    app.type_text("id:agent-terminal-1", "echo after-$(stty size | tr ' ' x); echo after-done\r").unwrap();
+    app.wait_for_within("after-done", Duration::from_secs(10)).unwrap();
+    let after = grid(&app, "after-");
+    // Smaller text: more rows and more columns in the same panel.
+    assert!(after.0 > before.0 && after.1 > before.1, "{before:?} -> {after:?}");
+}
+
+/// The rows and columns a line `<label>ROWSxCOLS` on screen reports.
+fn grid(app: &Run, label: &str) -> (u32, u32) {
+    let line = app
+        .screen()
+        .texts()
+        .into_iter()
+        .find_map(|t| t.strip_prefix(label).filter(|r| r.contains('x') && !r.contains('$')).map(str::to_owned))
+        .unwrap_or_else(|| panic!("no {label} line: {:?}", app.screen().texts()));
+    let (rows, cols) = line.trim().split_once('x').unwrap();
+    (rows.parse().unwrap(), cols.parse().unwrap())
+}
+
 /// Runs the real `claude -p` once. Needs claude signed in, so it only runs
 /// when asked: `cargo test --test app real_claude -- --ignored --nocapture`.
 #[test]

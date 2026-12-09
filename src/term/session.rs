@@ -166,10 +166,19 @@ impl Session {
             Box::new(AgentEmulator::new(size, scrollback, palette, shared.clone()))
         }));
         let (on_resize, on_data) = (self.clone(), self.clone());
+        // nsh's terminal works out its columns and rows when its frame
+        // changes, not when its font does: each new text size moves the
+        // bottom edge by a pixel so the grid is measured again.
+        let nudge = signal(false);
+        effect(move || {
+            text_size.get();
+            nudge.update(|n| *n = !*n);
+        });
         terminal()
             .component_ref(&self.terminal)
             .test_id(&test_id)
             .flex_1()
+            .pb(move || px(if nudge.get() { 1.0 } else { 0.0 }))
             .font_size(move || Points(text_size.get()))
             .line_height(move || Points(crate::ui::agent_line_height(text_size.get())))
             .on_resize(move |event: &nsh_base::TerminalEvent| {
