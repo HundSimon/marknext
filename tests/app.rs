@@ -222,12 +222,15 @@ fn agent_tabs_keep_their_programs_apart() {
     app.settle();
     app.type_text("id:agent-terminal-1", "echo first-$((1+1))\r").unwrap();
     app.wait_for_within("first-2", Duration::from_secs(10)).unwrap();
+    // One program: no tab strip, so no tab named after it.
+    assert!(!app.screen().texts().iter().any(|t| *t == "Shell"), "{:?}", app.screen().texts());
     // A second shell from the agent list: the shell is listed first.
     app.press_key("ctrl+shift+`").unwrap();
     app.wait_for("Start an agent").unwrap();
     app.press_key("enter").unwrap();
     app.settle();
     assert!(shows(&app, "Shell 2"), "{:?}", app.screen().texts());
+    assert!(app.screen().texts().iter().any(|t| *t == "Shell"), "{:?}", app.screen().texts());
     app.type_text("id:agent-terminal-2", "echo second-$((2+2))\r").unwrap();
     assert!(until(&mut app, Duration::from_secs(10), |a| shows(a, "second-4")), "{:?}", app.screen().texts());
     // Back to the first tab: its screen is as it was.
@@ -242,10 +245,10 @@ fn an_ended_program_starts_again_on_enter() {
     app.press_key("ctrl+`").unwrap();
     app.settle();
     app.type_text("id:agent-terminal-1", "exit\r").unwrap();
+    // A lone program has no tab strip: its own screen says it ended.
     assert!(until(&mut app, Duration::from_secs(10), |a| shows(a, "press Enter to start again")), "{:?}", app.screen().texts());
-    assert!(shows(&app, "(ended)"), "{:?}", app.screen().texts());
     app.type_text("id:agent-terminal-1", "\r").unwrap();
-    assert!(until(&mut app, Duration::from_secs(10), |a| !shows(a, "(ended)")), "{:?}", app.screen().texts());
+    assert!(until(&mut app, Duration::from_secs(10), |a| !shows(a, "press Enter to start again")), "{:?}", app.screen().texts());
     app.type_text("id:agent-terminal-1", "echo again-$((1+2))\r").unwrap();
     assert!(until(&mut app, Duration::from_secs(10), |a| shows(a, "again-3")), "{:?}", app.screen().texts());
 }
