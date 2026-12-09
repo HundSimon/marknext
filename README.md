@@ -128,7 +128,7 @@ See [`docs/KEYS.md`](docs/KEYS.md) for the complete shortcut reference, formatti
 
 ## Configuration
 
-Press `mod+,` (or run **Settings…** from the command palette) to adjust appearance (`system`, `light`, `dark`), text column width, agent panel text size, and the default AI runner live, with quick buttons to open `settings.json` and `keymap.json`.
+Press `mod+,` (or run **Settings…** from the command palette) to toggle the two-pane Settings modal: switch appearance (`system`, `light`, `dark`), pick reading-width presets or step the column width and agent terminal text size, choose the inline AI runner, inspect detected blog settings (shown only inside a blog), and jump directly to `settings.json` or `keymap.json`.
 
 For deeper customization, Marknext reads optional configuration files from your config directory (also reachable via **Open Settings Folder** in the palette):
 

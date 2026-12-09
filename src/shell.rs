@@ -1259,7 +1259,7 @@ impl Ctx {
             "view::LargerAgentText" => self.set_agent_text_size(ui::agent_text_step(self.panel.text_size.get_untracked(), 1.0)),
             "view::SmallerAgentText" => self.set_agent_text_size(ui::agent_text_step(self.panel.text_size.get_untracked(), -1.0)),
             "view::ResetAgentText" => self.set_agent_text_size(ui::AGENT_TEXT_SIZE),
-            "settings::Open" => self.settings_open.set(true),
+            "settings::Open" => self.toggle_settings(),
             _ if self.run_blog(id) => {}
             "file::RevealSettings" => match self.config_dir.clone() {
                 Some(dir) => {

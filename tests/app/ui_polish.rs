@@ -141,22 +141,30 @@ fn settings_dialog_fits_inside_a_compact_viewport() {
     };
     app.wait_for("Ready").unwrap();
     app.press_key("ctrl+,").unwrap();
-    app.wait_for("Appearance").unwrap();
+    app.wait_for("Reading width").unwrap();
 
-    let done = app.screen().layout("id:settings:done").unwrap().expect("Done button lays out");
-    assert!(done.bounds.origin.y.0 + done.bounds.size.height.0 <= viewport.height.0, "Done button clipped off compact viewport: {done:?}");
+    let close = app.screen().layout("id:settings:close").unwrap().expect("Close button lays out");
+    assert!(close.bounds.origin.y.0 + close.bounds.size.height.0 <= viewport.height.0, "Close button clipped off compact viewport: {close:?}");
     let dialog = app.screen().layout("id:settings").unwrap().expect("Settings dialog lays out");
     assert!(dialog.bounds.size.width.0 <= viewport.width.0, "Settings dialog overflowed narrow viewport: {dialog:?}");
     assert!(dialog.bounds.size.height.0 <= viewport.height.0, "Settings dialog overflowed compact viewport: {dialog:?}");
     let body = app.screen().layout("id:settings:body").unwrap().expect("Settings body lays out");
     assert!(body.bounds.size.height.0 >= 150.0, "Settings body collapsed in compact viewport: {body:?}");
+    // Compact viewport collapses the left rail into a top bar above the body.
+    let ai_tab = app.screen().layout("id:settings:tab:ai").unwrap().expect("AI tab lays out");
+    assert!(
+        ai_tab.bounds.origin.y.0 + ai_tab.bounds.size.height.0 <= body.bounds.origin.y.0 + 1.0,
+        "Expected top tab bar in compact viewport: ai_tab={ai_tab:?}, body={body:?}"
+    );
+    let edit_settings = app.screen().layout("id:settings:edit-settings").unwrap().expect("Config link lays out");
+    assert!(edit_settings.bounds.size.width.0 >= 40.0, "Inline config link collapsed horizontally: {edit_settings:?}");
     assert!(
         app.screen().layout("id:settings:status").unwrap().is_none(),
         "Settings dialog should not display the document status bar text"
     );
 
-    app.press("id:settings:done").unwrap();
-    app.wait_for_gone("Appearance", Duration::from_secs(2)).unwrap();
+    app.press("id:settings:close").unwrap();
+    app.wait_for_gone("Reading width", Duration::from_secs(2)).unwrap();
 }
 
 #[test]
@@ -169,23 +177,46 @@ fn settings_dialog_body_is_visible_in_a_normal_viewport() {
     let mut app = crate::start_headless(args, dir.path().join("data"), true);
     app.wait_for("Ready").unwrap();
     app.press_key("ctrl+,").unwrap();
-    app.wait_for("Appearance").unwrap();
+    app.wait_for("Reading width").unwrap();
 
     let dialog = app.screen().layout("id:settings").unwrap().expect("Settings dialog lays out");
     let body = app.screen().layout("id:settings:body").unwrap().expect("Settings body lays out");
-    let appearance = app.screen().layout("id:settings:appearance:system").unwrap().expect("Appearance button lays out");
+    let system_card = app.screen().layout("id:settings:appearance:system").unwrap().expect("System theme card lays out");
+    let light_card = app.screen().layout("id:settings:appearance:light").unwrap().expect("Light theme card lays out");
+    let dark_card = app.screen().layout("id:settings:appearance:dark").unwrap().expect("Dark theme card lays out");
+    let ai_tab = app.screen().layout("id:settings:tab:ai").unwrap().expect("AI nav tab lays out");
+    let edit_settings = app.screen().layout("id:settings:edit-settings").unwrap().expect("Rail config link lays out");
     assert!(body.bounds.size.height.0 >= 300.0, "Settings body collapsed in normal viewport: {body:?}");
     assert!(
-        appearance.bounds.origin.y.0 >= body.bounds.origin.y.0
-            && appearance.bounds.origin.y.0 + appearance.bounds.size.height.0
-                <= body.bounds.origin.y.0 + body.bounds.size.height.0,
-        "Appearance control fell outside settings body: appearance={appearance:?}, body={body:?}, dialog={dialog:?}"
+        ai_tab.bounds.origin.x.0 + ai_tab.bounds.size.width.0 <= body.bounds.origin.x.0 + 1.0,
+        "Expected two-pane left rail beside body on desktop viewport: ai_tab={ai_tab:?}, body={body:?}"
     );
+    assert!(edit_settings.bounds.size.width.0 >= 100.0, "Rail config link collapsed: {edit_settings:?}");
+    // Three theme preview cards sit side by side inside the body without overlapping.
+    for card in [&system_card, &light_card, &dark_card] {
+        assert!(card.bounds.size.width.0 >= 80.0 && card.bounds.size.height.0 >= 50.0, "Theme card collapsed: {card:?}");
+        assert!(
+            card.bounds.origin.y.0 >= body.bounds.origin.y.0
+                && card.bounds.origin.y.0 + card.bounds.size.height.0
+                    <= body.bounds.origin.y.0 + body.bounds.size.height.0,
+            "Theme card fell outside settings body: card={card:?}, body={body:?}, dialog={dialog:?}"
+        );
+    }
+    assert!(system_card.bounds.origin.x.0 + system_card.bounds.size.width.0 <= light_card.bounds.origin.x.0 + 0.5);
+    assert!(light_card.bounds.origin.x.0 + light_card.bounds.size.width.0 <= dark_card.bounds.origin.x.0 + 0.5);
     assert!(
         app.screen().layout("id:settings:status").unwrap().is_none(),
         "Settings dialog should not display the document status bar text"
     );
 
-    app.press("id:settings:done").unwrap();
-    app.wait_for_gone("Appearance", Duration::from_secs(2)).unwrap();
+    // AI Actions tab lays out full-width radio rows and non-collapsed inline config link.
+    app.press("id:settings:tab:ai").unwrap();
+    app.settle();
+    let auto_row = app.screen().layout("id:settings:runner:auto").unwrap().expect("Auto runner row lays out");
+    assert!(auto_row.bounds.size.width.0 >= 250.0 && auto_row.bounds.size.height.0 >= 30.0, "Runner row collapsed: {auto_row:?}");
+    let ai_cfg_link = app.screen().layout("id:settings:ai:edit-settings").unwrap().expect("AI config link lays out");
+    assert!(ai_cfg_link.bounds.size.width.0 >= 60.0, "AI config link collapsed: {ai_cfg_link:?}");
+
+    app.press("id:settings:close").unwrap();
+    app.wait_for_gone("Inline AI runner", Duration::from_secs(2)).unwrap();
 }

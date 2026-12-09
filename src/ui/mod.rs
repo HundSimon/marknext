@@ -18,6 +18,9 @@ pub const COLUMN_MIN: f32 = 480.0;
 pub const COLUMN_MAX: f32 = 2400.0;
 pub const COLUMN_STEP: f32 = 80.0;
 
+/// Named reading-width presets offered in Settings.
+pub const COLUMN_PRESETS: &[(&str, f32)] = &[("Compact", 600.0), ("Standard", COLUMN_WIDTH), ("Wide", 1000.0)];
+
 /// `width` moved by `steps` steps, kept between the narrowest and widest.
 pub fn column_step(width: f32, steps: f32) -> f32 {
     (width + steps * COLUMN_STEP).clamp(COLUMN_MIN, COLUMN_MAX)
@@ -267,4 +270,155 @@ pub fn tab_button(
         .active(|s| s.opacity(0.8))
         .focus_visible(|s| s.border_color(theme().ring))
         .child(text(label).text_xs().text_color(move || if fg() { theme().foreground } else { theme().muted_foreground }))
+}
+
+/// A calm bordered card that groups related rows on a popover surface.
+pub fn card() -> View {
+    view()
+        .rounded(move || theme().radius)
+        .border_1()
+        .border_color(move || theme().border)
+        .bg(move || theme().background)
+}
+
+/// A subtle 1px horizontal separator between rows inside a [`card`].
+pub fn hairline() -> View {
+    view().w_full().h(px(1.0)).bg(move || theme().border)
+}
+
+/// A recessed track holding mutually exclusive [`segmented_option`] items.
+pub fn segmented_track() -> View {
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(2.0))
+        .p(px(2.0))
+        .rounded(move || theme().radius)
+        .bg(move || theme().muted)
+}
+
+/// One option inside a [`segmented_track`]; raised on the popover surface
+/// while active.
+pub fn segmented_option(
+    label: impl Into<SharedString>,
+    id: impl AsRef<str>,
+    role: Option<AccessibilityRole>,
+    active: impl Fn() -> bool + Clone + 'static,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let label: SharedString = label.into();
+    let (selected, fill, edge, fg, weight) = (active.clone(), active.clone(), active.clone(), active.clone(), active);
+    button()
+        .on_press(on_press)
+        .selected(move || selected())
+        .role(role)
+        .test_id(id.as_ref())
+        .accessibility_label(Some(label.clone()))
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .h(px(26.0))
+        .px_3()
+        .rounded(px(6.0))
+        .bg(move || if fill() { theme().popover } else { theme().muted })
+        .border_1()
+        .border_color(move || if edge() { theme().border } else { theme().muted })
+        .hover(|s| s.bg(theme().accent))
+        .active(|s| s.opacity(0.8))
+        .focus_visible(|s| s.border_color(theme().ring))
+        .child(
+            text(label)
+                .text_xs()
+                .app_class(move || SharedString::from(if weight() { "font-medium" } else { "font-normal" }))
+                .text_color(move || if fg() { theme().foreground } else { theme().muted_foreground }),
+        )
+}
+
+/// A left-rail navigation item sitting on a `theme().muted` sidebar.
+pub fn nav_item(
+    label: impl Into<SharedString>,
+    id: impl AsRef<str>,
+    active: impl Fn() -> bool + Clone + 'static,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let label: SharedString = label.into();
+    let (selected, fill, edge, fg, weight) = (active.clone(), active.clone(), active.clone(), active.clone(), active);
+    button()
+        .on_press(on_press)
+        .selected(move || selected())
+        .role(Some(AccessibilityRole::Tab))
+        .test_id(id.as_ref())
+        .accessibility_label(Some(label.clone()))
+        .flex_row()
+        .items_center()
+        .w_full()
+        .h(px(30.0))
+        .px_2()
+        .rounded(px(6.0))
+        .bg(move || if fill() { theme().popover } else { theme().muted })
+        .border_1()
+        .border_color(move || if edge() { theme().border } else { theme().muted })
+        .hover(|s| s.bg(theme().accent))
+        .active(|s| s.opacity(0.8))
+        .focus_visible(|s| s.border_color(theme().ring))
+        .child(
+            text(label)
+                .text_xs()
+                .app_class(move || SharedString::from(if weight() { "font-medium" } else { "font-normal" }))
+                .text_color(move || if fg() { theme().foreground } else { theme().muted_foreground }),
+        )
+}
+
+/// A full-width quiet borderless link for utility actions in a vertical rail.
+pub fn rail_link(
+    label: impl Into<SharedString>,
+    id: impl AsRef<str>,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let label: SharedString = label.into();
+    button()
+        .on_press(on_press)
+        .test_id(id.as_ref())
+        .accessibility_label(Some(label.clone()))
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .w_full()
+        .h(px(26.0))
+        .px_2()
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(nsh_core::color::rgba(0))
+        .hover(|s| s.bg(theme().accent))
+        .active(|s| s.opacity(0.75))
+        .focus_visible(|s| s.border_color(theme().ring))
+        .child(text(label).text_xs().flex_1().truncate().text_color(move || theme().muted_foreground))
+        .child(text("↗").text_xs().text_color(move || theme().muted_foreground).opacity(0.65))
+}
+
+/// A compact borderless inline link (`label ↗`) for horizontal rows and footers.
+pub fn inline_link(
+    label: impl Into<SharedString>,
+    id: impl AsRef<str>,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let label: SharedString = label.into();
+    button()
+        .on_press(on_press)
+        .test_id(id.as_ref())
+        .accessibility_label(Some(label.clone()))
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .flex_shrink_0()
+        .h(px(24.0))
+        .px_2()
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(nsh_core::color::rgba(0))
+        .hover(|s| s.bg(theme().accent))
+        .active(|s| s.opacity(0.75))
+        .focus_visible(|s| s.border_color(theme().ring))
+        .child(text(label).text_xs().text_color(move || theme().muted_foreground))
+        .child(text("↗").text_xs().text_color(move || theme().muted_foreground).opacity(0.65))
 }

@@ -165,11 +165,13 @@ once: `marknext notes.md` while it runs opens `notes.md` in the window that is a
 
 ## Settings
 
-mod+, (or "Settings…" in the palette) opens the settings: light, dark or the system's appearance, the text column's
-width, the agent panel's text size, and which AI command the AI actions use. Each change takes effect at once. The
-appearance and the AI command are written to `settings.json` in the config folder, changing only those two keys; the
-widths and sizes are kept with the session. Agent profiles, AI commands and actions, and keys are set in
-`settings.json` and `keymap.json`, which the dialog's buttons open, and read the next time Marknext starts.
+mod+, (or "Settings…" in the palette) toggles the two-pane settings modal: **Appearance** (visual system/light/dark
+theme picker, reading-width presets and fine stepper, and agent terminal text size), **AI Actions** (radio list of
+configured inline AI runners with their commands and availability), and a contextual **Blog** tab shown only when the
+open file or folder belongs to a blog. Each change takes effect immediately. Appearance and the AI runner are written to
+`settings.json` in the config folder, preserving every other key; column width and agent text size are kept with the
+session. Agent profiles, custom AI commands/actions, blog publish commands, and keybindings live in `settings.json` and
+`keymap.json`, linked from the modal's navigation rail, and take effect at the next start.
 
 ## Changing keys
 
