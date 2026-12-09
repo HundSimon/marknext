@@ -1,2 +1,8 @@
 /target
 /.nsh
+/.claude/worktrees/
+/.claude/settings.local.json
+/cargo-timing*.html
+*.profraw
+*.profdata
+*.orig

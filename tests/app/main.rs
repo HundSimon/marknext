@@ -1,42 +1,94 @@
 //! The app driven headless: the real UI with nsh's test engine, no window.
 //!
-//! Every test opens the same file (`startup` is set once per process), so
-//! they take turns and each starts from the same text.
+//! All integration tests live in this single test binary (`tests/app/`) so
+//! Cargo links only one integration test executable. Each test runs in its own
+//! isolated temporary folder and `data_dir`, so tests execute in parallel and
+//! clean up after themselves.
+
+mod agents_spike;
+mod draft;
+mod hygiene;
+mod perf_spike;
 
 use std::{
-    path::PathBuf,
-    sync::{Mutex, MutexGuard, Once},
-    time::{Duration, Instant},
+    path::{Path, PathBuf},
+    sync::{
+        Mutex, Once, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant, SystemTime},
 };
 
 use nsh_app_marknext::{App, startup};
-use nsh_core::{Size, platform::{Environment, Os}, prelude::px};
+use nsh_core::{
+    Size,
+    platform::{Environment, Os},
+    prelude::px,
+    time::Clock,
+};
 use nsh_engine::{EngineConfig, Root};
 use nsh_testing::Headless;
 
 const TEXT: &str = "---\ntitle: Note\n---\n\n# Title\n\n* star item\n* another\n\n[r]: https://example.com\n\nLast paragraph with snake_case and a [ref link][r].\n";
 
-fn file() -> PathBuf {
+/// Serializes only the brief `startup::set` + `first_render` handoff; once
+/// `shell()` has mounted, tests run concurrently in their own temp folders.
+static START_LOCK: Mutex<()> = Mutex::new(());
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Shared read-only `XDG_CONFIG_HOME` for the test process.
+fn config_home() -> &'static Path {
+    static CONFIG: OnceLock<PathBuf> = OnceLock::new();
     static INIT: Once = Once::new();
-    let dir = std::env::temp_dir().join(format!("marknext-tests-{}", std::process::id()));
-    let path = dir.join("note.md");
+    let dir = CONFIG.get_or_init(|| std::env::temp_dir().join("marknext-test-config"));
     INIT.call_once(|| {
-        std::fs::create_dir_all(&dir).unwrap();
-        // No user keymap or recent files from this machine.
-        unsafe { std::env::set_var("XDG_CONFIG_HOME", dir.join("config")) };
+        let app_cfg = dir.join("marknext");
+        std::fs::create_dir_all(&app_cfg).unwrap();
+        // No user keymap or recent files from this machine, and a POSIX shell
+        // so PTY tests do not depend on the developer's interactive $SHELL.
+        unsafe {
+            std::env::set_var("XDG_CONFIG_HOME", dir);
+            #[cfg(unix)]
+            std::env::set_var("SHELL", "/bin/sh");
+        }
         // A stand-in for an AI command: slow or failing when asked to be.
-        std::fs::create_dir_all(dir.join("config/marknext")).unwrap();
         let script = "p=$(cat); case \"$p\" in *slow*) sleep 29.123;; *fail*) echo boom >&2; exit 3;; esac; printf 'Rewritten **last** paragraph.\\n'";
         let settings = serde_json::json!({ "ai": { "use": "Fake", "runners": [ { "name": "Fake", "command": ["sh", "-c", script] } ] } });
-        std::fs::write(dir.join("config/marknext/settings.json"), settings.to_string()).unwrap();
-        startup::set(startup::Args { file: Some(path.clone()), help: false });
+        let tmp = app_cfg.join(format!("settings.{}.tmp", std::process::id()));
+        std::fs::write(&tmp, settings.to_string()).unwrap();
+        let _ = std::fs::rename(&tmp, app_cfg.join("settings.json"));
     });
-    path
+    dir
 }
 
-struct Run {
+pub(crate) struct TempDir(pub(crate) PathBuf);
+
+impl TempDir {
+    pub(crate) fn new(tag: &str) -> Self {
+        let n = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("marknext-{tag}-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub(crate) struct Run {
     app: Headless,
-    _turn: MutexGuard<'static, ()>,
+    note: PathBuf,
+    // Declared last so `Headless` drops and shuts down the engine before the
+    // temporary folder is removed.
+    _dir: TempDir,
 }
 
 impl std::ops::Deref for Run {
@@ -52,20 +104,68 @@ impl std::ops::DerefMut for Run {
     }
 }
 
-fn start() -> Run {
-    static TURN: Mutex<()> = Mutex::new(());
-    let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
-    std::fs::write(file(), TEXT).unwrap();
+impl Run {
+    fn file(&self) -> &Path {
+        &self.note
+    }
+
+    fn on_disk(&self) -> String {
+        std::fs::read_to_string(&self.note).unwrap()
+    }
+
+    /// The file as another program left it: `TEXT` with `from` made `to`.
+    fn written_elsewhere(&self, from: &str, to: &str) {
+        let text = TEXT.replace(from, to);
+        // A new file in its place, as editors and agents write.
+        let temp = self.note.with_extension("tmp");
+        std::fs::write(&temp, text).unwrap();
+        std::fs::rename(&temp, &self.note).unwrap();
+    }
+}
+
+pub(crate) fn start_headless(args: startup::Args, data_dir: PathBuf, manual_clock: bool) -> Headless {
+    config_home();
     let viewport = Size::new(px(1100.0), px(760.0));
-    let config = EngineConfig {
+    let mut config = EngineConfig {
         viewport,
         environment: Environment { window: viewport, os: Os::Linux, ..Environment::default() },
+        data_dir: Some(data_dir),
         ..EngineConfig::new(Root::of::<App>())
     };
+    if manual_clock {
+        config.clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    }
+    let _boot = START_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    startup::set(args);
     let mut app = Headless::start(config).unwrap();
     app.first_render().unwrap();
+    app
+}
+
+fn start_configured(manual_clock: bool, with_other: bool) -> Run {
+    let dir = TempDir::new("app");
+    let note = dir.path().join("note.md");
+    std::fs::write(&note, TEXT).unwrap();
+    if with_other {
+        let other = dir.path().join("sub/other.md");
+        std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+        std::fs::write(&other, "# Other\n\nfirst line\n\na unique needle line\n").unwrap();
+    }
+    let mut app = start_headless(startup::Args { file: Some(note.clone()), help: false }, dir.path().join("data"), manual_clock);
     app.wait_for("Ready").unwrap();
-    Run { app, _turn: turn }
+    Run { app, note, _dir: dir }
+}
+
+fn start() -> Run {
+    start_configured(false, false)
+}
+
+fn start_manual() -> Run {
+    start_configured(true, false)
+}
+
+fn start_with_other(manual_clock: bool) -> Run {
+    start_configured(manual_clock, true)
 }
 
 fn shows(app: &Headless, text: &str) -> bool {
@@ -78,7 +178,7 @@ fn shows_across(app: &Headless, text: &str) -> bool {
     app.screen().texts().concat().contains(text)
 }
 
-/// Lets timers run until `done` holds, for up to `limit`.
+/// Lets background work settle until `done` holds, for up to `limit`.
 fn until(app: &mut Headless, limit: Duration, mut done: impl FnMut(&Headless) -> bool) -> bool {
     let started = Instant::now();
     while started.elapsed() < limit {
@@ -86,13 +186,9 @@ fn until(app: &mut Headless, limit: Duration, mut done: impl FnMut(&Headless) ->
         if done(app) {
             return true;
         }
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(5));
     }
     false
-}
-
-fn on_disk() -> String {
-    std::fs::read_to_string(file()).unwrap()
 }
 
 #[test]
@@ -134,7 +230,7 @@ fn opening_and_saving_changes_no_bytes() {
     app.type_text("id:document", "").unwrap();
     app.press_key("ctrl+s").unwrap();
     app.settle();
-    assert_eq!(on_disk(), TEXT);
+    assert_eq!(app.on_disk(), TEXT);
 }
 
 #[test]
@@ -147,28 +243,29 @@ fn an_edit_rewrites_only_its_block() {
     app.settle();
     assert!(shows(&app, "Saved "), "{:?}", app.screen().texts());
     let expected = TEXT.replace("[ref link][r].", "[ref link][r]. Added");
-    assert_eq!(on_disk(), expected);
+    assert_eq!(app.on_disk(), expected);
 }
 
 #[test]
 fn edits_are_saved_without_asking() {
-    let mut app = start();
+    let mut app = start_manual();
     app.type_text("id:document", "").unwrap();
     app.press_key("ctrl+end").unwrap();
     app.type_text("id:document", " Auto").unwrap();
-    let saved = until(&mut app, Duration::from_secs(5), |_| on_disk().contains("Auto"));
-    assert!(saved, "not saved: {:?}", on_disk());
+    app.fast_forward(Duration::from_millis(1100)).unwrap();
+    assert!(app.on_disk().contains("Auto"), "not saved: {:?}", app.on_disk());
     assert!(!shows(&app, "note.md •"), "still marked dirty: {:?}", app.screen().texts());
 }
 
 #[test]
 fn changes_on_disk_show_up_in_a_clean_document() {
-    let mut app = start();
+    let mut app = start_manual();
     app.wait_for("Title").unwrap();
-    std::thread::sleep(Duration::from_millis(20));
-    std::fs::write(file(), TEXT.replace("# Title", "# Renamed elsewhere")).unwrap();
-    let shown = until(&mut app, Duration::from_secs(5), |app| shows(app, "Renamed elsewhere"));
-    assert!(shown, "{:?}", app.screen().texts());
+    app.written_elsewhere("# Title", "# Renamed elsewhere");
+    // The watcher requires a change to hold across two polls (400 ms each).
+    app.fast_forward(Duration::from_millis(450)).unwrap();
+    app.fast_forward(Duration::from_millis(450)).unwrap();
+    assert!(shows(&app, "Renamed elsewhere"), "{:?}", app.screen().texts());
     assert!(shows(&app, "Reloaded"), "{:?}", app.screen().texts());
 }
 
@@ -187,7 +284,7 @@ fn source_mode_shows_the_markdown_and_takes_edits_back() {
     assert!(!shows(&app, "(source)"), "{:?}", app.screen().texts());
     app.press_key("ctrl+s").unwrap();
     app.settle();
-    let text = on_disk();
+    let text = app.on_disk();
     assert!(text.starts_with(TEXT.trim_end()), "{text:?}");
     assert!(text.contains("Typed as *source*."), "{text:?}");
 }
@@ -209,7 +306,7 @@ fn formatting_keys_change_the_block_and_save_in_markdown() {
     app.press_key("ctrl+2").unwrap();
     app.press_key("ctrl+s").unwrap();
     app.settle();
-    let text = on_disk();
+    let text = app.on_disk();
     assert!(text.ends_with("\n## Last paragraph with snake_case and a [ref link][r].\n"), "{text:?}");
     // Everything above the changed block is as it was.
     assert!(text.starts_with(&TEXT[..TEXT.find("Last paragraph").unwrap()]), "{text:?}");
@@ -275,25 +372,16 @@ fn f6_moves_between_document_and_agent_and_context_is_pasted() {
     assert!(until(&mut app, Duration::from_secs(10), |a| shows_across(a, "From note.md, lines 12-12")), "{:?}", app.screen().texts());
 }
 
-/// The file as another program left it: `TEXT` with `from` made `to`.
-fn written_elsewhere(from: &str, to: &str) {
-    let text = TEXT.replace(from, to);
-    // A new file in its place, as editors and agents write.
-    let temp = file().with_extension("tmp");
-    std::fs::write(&temp, text).unwrap();
-    std::fs::rename(&temp, file()).unwrap();
-}
-
 #[test]
 fn a_save_merges_what_another_program_wrote_to_other_blocks() {
     let mut app = start();
     app.type_text("id:document", "").unwrap();
     app.press_key("ctrl+end").unwrap();
     app.type_text("id:document", " Mine.").unwrap();
-    written_elsewhere("# Title", "# Their title");
+    app.written_elsewhere("# Title", "# Their title");
     app.press_key("ctrl+s").unwrap();
     app.settle();
-    let text = on_disk();
+    let text = app.on_disk();
     assert!(text.contains("# Their title\n"), "{text:?}");
     assert!(text.contains("[ref link][r]. Mine.\n"), "{text:?}");
     assert!(shows(&app, "Their title"), "{:?}", app.screen().texts());
@@ -301,16 +389,16 @@ fn a_save_merges_what_another_program_wrote_to_other_blocks() {
 
 #[test]
 fn a_conflict_waits_for_a_choice_and_takes_the_file() {
-    let mut app = start();
+    let mut app = start_manual();
     app.type_text("id:document", "").unwrap();
     app.press_key("ctrl+end").unwrap();
     app.type_text("id:document", " Mine.").unwrap();
-    written_elsewhere("Last paragraph", "Their last paragraph");
+    app.written_elsewhere("Last paragraph", "Their last paragraph");
     app.press_key("ctrl+s").unwrap();
     app.wait_for("Keep mine").unwrap();
     // Their text stays on disk while the choice waits, autosave or not.
-    until(&mut app, Duration::from_millis(1500), |_| false);
-    assert!(on_disk().contains("Their last paragraph"), "{:?}", on_disk());
+    app.fast_forward(Duration::from_millis(1500)).unwrap();
+    assert!(app.on_disk().contains("Their last paragraph"), "{:?}", app.on_disk());
     app.press("id:doc::Compare").unwrap();
     app.wait_for("On disk").unwrap();
     app.press_key("escape").unwrap();
@@ -337,7 +425,7 @@ fn an_ai_action_replaces_the_block_in_one_undoable_step() {
     app.settle();
     app.press_key("ctrl+s").unwrap();
     app.settle();
-    let text = on_disk();
+    let text = app.on_disk();
     assert!(text.ends_with("\n\nRewritten **last** paragraph.\n"), "{text:?}");
     assert!(text.starts_with(&TEXT[..TEXT.find("Last paragraph").unwrap()]), "{text:?}");
     app.press_key("ctrl+z").unwrap();
@@ -385,15 +473,7 @@ fn a_failing_ai_command_says_why_and_changes_nothing() {
     assert!(shows(&app, "The AI command failed"), "{:?}", app.screen().texts());
     app.press_key("escape").unwrap();
     app.settle();
-    assert_eq!(on_disk(), TEXT);
-}
-
-/// A second Markdown file in the workspace (the test file's folder).
-fn other_file() -> PathBuf {
-    let path = file().parent().unwrap().join("sub/other.md");
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, "# Other\n\nfirst line\n\na unique needle line\n").unwrap();
-    path
+    assert_eq!(app.on_disk(), TEXT);
 }
 
 fn title(app: &Headless) -> String {
@@ -402,8 +482,7 @@ fn title(app: &Headless) -> String {
 
 #[test]
 fn quick_open_finds_a_file_of_the_workspace_by_a_few_letters() {
-    other_file();
-    let mut app = start();
+    let mut app = start_with_other(false);
     app.type_text("id:document", "").unwrap();
     app.press_key("ctrl+p").unwrap();
     assert!(until(&mut app, Duration::from_secs(5), |a| shows(a, "sub/other.md")), "{:?}", app.screen().texts());
@@ -416,12 +495,12 @@ fn quick_open_finds_a_file_of_the_workspace_by_a_few_letters() {
 
 #[test]
 fn search_in_files_opens_the_file_at_the_matching_line() {
-    other_file();
-    let mut app = start();
+    let mut app = start_with_other(true);
     app.type_text("id:document", "").unwrap();
     app.press_key("ctrl+shift+f").unwrap();
     app.settle();
     app.type_text("id:palette", "unique needle").unwrap();
+    app.fast_forward(Duration::from_millis(200)).unwrap();
     assert!(
         until(&mut app, Duration::from_secs(5), |a| shows(a, "sub/other.md:5  a unique needle line")),
         "{:?}",
@@ -434,7 +513,7 @@ fn search_in_files_opens_the_file_at_the_matching_line() {
 
 #[test]
 fn find_highlights_matches_and_replace_all_is_saved() {
-    let mut app = start();
+    let mut app = start_manual();
     app.type_text("id:document", "").unwrap();
     app.press_key("ctrl+h").unwrap();
     app.wait_for("Replace with").ok();
@@ -444,7 +523,8 @@ fn find_highlights_matches_and_replace_all_is_saved() {
     app.press("id:find::ReplaceAll").unwrap();
     app.settle();
     assert!(shows(&app, "Replaced 1 match (Ctrl+Z takes it back)"), "{:?}", app.screen().texts());
-    assert!(until(&mut app, Duration::from_secs(3), |_| on_disk().contains("with camel_case")), "{:?}", on_disk());
+    app.fast_forward(Duration::from_millis(1100)).unwrap();
+    assert!(app.on_disk().contains("with camel_case"), "{:?}", app.on_disk());
     app.press("id:find::Close").unwrap();
     app.settle();
     assert_eq!(app.screen().count("id:find-bar"), Ok(0), "{:?}", app.screen().texts());
@@ -465,8 +545,7 @@ fn go_to_heading_lists_the_documents_headings() {
 
 #[test]
 fn the_sidebar_shows_the_folder_and_the_outline() {
-    other_file();
-    let mut app = start();
+    let mut app = start_with_other(false);
     app.type_text("id:document", "").unwrap();
     app.press_key("ctrl+shift+l").unwrap();
     assert!(until(&mut app, Duration::from_secs(5), |a| shows(a, "sub")), "{:?}", app.screen().texts());
@@ -492,9 +571,9 @@ fn table_keys_add_and_delete_rows_and_the_status_line_shows_the_markdown() {
     app.press_key("ctrl+shift+backspace").unwrap();
     app.press_key("ctrl+s").unwrap();
     app.settle();
-    let rows = on_disk().lines().filter(|l| l.starts_with('|')).count();
+    let rows = app.on_disk().lines().filter(|l| l.starts_with('|')).count();
     // A header, its rule, two rows from Insert Table, one added.
-    assert_eq!(rows, 5, "{}", on_disk());
+    assert_eq!(rows, 5, "{}", app.on_disk());
 }
 
 #[test]
@@ -537,7 +616,6 @@ fn the_agent_panel_text_gets_larger_and_smaller() {
     app.press_key("ctrl+alt+=").unwrap();
     app.settle();
     assert!(shows(&app, "Agent panel text: 14 points"), "{:?}", app.screen().texts());
-    // Back to the default, so the next run starts as this one did.
     app.press_key("ctrl+alt+-").unwrap();
     app.settle();
     assert!(shows(&app, "Agent panel text: 13 points"), "{:?}", app.screen().texts());
@@ -549,12 +627,29 @@ fn the_agent_panel_text_gets_larger_and_smaller() {
 #[test]
 #[ignore]
 fn real_claude_rewrites_a_paragraph() {
-    let dir = file().parent().unwrap().to_owned();
-    let settings = dir.join("config/marknext/settings.json");
+    let settings = config_home().join("marknext/settings.json");
     let fake = std::fs::read_to_string(&settings).unwrap();
-    std::fs::write(&settings, r#"{ "ai": { "use": "Claude Code" } }"#).unwrap();
-    let mut app = start();
-    std::fs::write(&settings, fake).unwrap();
+    let dir = TempDir::new("real-claude");
+    let note = dir.path().join("note.md");
+    std::fs::write(&note, TEXT).unwrap();
+    let mut app = {
+        let _boot = START_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::fs::write(&settings, r#"{ "ai": { "use": "Claude Code" } }"#).unwrap();
+        startup::set(startup::Args { file: Some(note.clone()), help: false });
+        let viewport = Size::new(px(1100.0), px(760.0));
+        let config = EngineConfig {
+            viewport,
+            environment: Environment { window: viewport, os: Os::Linux, ..Environment::default() },
+            data_dir: Some(dir.path().join("data")),
+            ..EngineConfig::new(Root::of::<App>())
+        };
+        let mut app = Headless::start(config).unwrap();
+        app.first_render().unwrap();
+        std::fs::write(&settings, fake).unwrap();
+        app
+    };
+    app.wait_for("Ready").unwrap();
+    let mut app = Run { app, note, _dir: dir };
     app.type_text("id:document", "").unwrap();
     app.press_key("ctrl+end").unwrap();
     app.press_key("ctrl+j").unwrap();
@@ -580,5 +675,6 @@ fn real_claude_rewrites_a_paragraph() {
     app.settle();
     app.press_key("ctrl+s").unwrap();
     app.settle();
-    eprintln!("on disk:\n{}", on_disk());
+    eprintln!("on disk:\n{}", app.on_disk());
+    let _ = app.file();
 }

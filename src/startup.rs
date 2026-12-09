@@ -1,6 +1,6 @@
 //! Command-line arguments, read once in `main` before the app starts.
 
-use std::{ffi::OsString, path::PathBuf, sync::OnceLock};
+use std::{ffi::OsString, path::PathBuf, sync::Mutex};
 
 pub const USAGE: &str = "usage: marknext [FILE | FOLDER]\n\nOpens FILE (a Markdown file) or FOLDER, or the last session.\nWhile Marknext runs, this hands FILE or FOLDER to its window.";
 
@@ -33,16 +33,16 @@ impl Args {
     }
 }
 
-static ARGS: OnceLock<Args> = OnceLock::new();
+static ARGS: Mutex<Args> = Mutex::new(Args { file: None, help: false });
 
-/// Records the arguments for the app root; the first call wins.
+/// Records the arguments for the app root.
 pub fn set(args: Args) {
-    let _ = ARGS.set(args);
+    *ARGS.lock().unwrap_or_else(|e| e.into_inner()) = args;
 }
 
 /// The arguments `main` recorded (none in tests).
 pub fn args() -> Args {
-    ARGS.get().cloned().unwrap_or_default()
+    ARGS.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 #[cfg(test)]

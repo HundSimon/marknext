@@ -231,11 +231,14 @@ mod sys {
         fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
         fn setsid() -> c_int;
         fn kill(pid: c_int, signal: c_int) -> c_int;
+        fn signal(signum: c_int, handler: usize) -> usize;
     }
 
     /// SIGHUP: what a closing terminal sends its session.
     const SIGHUP: c_int = 1;
     const SIGTERM: c_int = 15;
+    /// `SIG_DFL` on Linux and macOS.
+    const SIG_DFL: usize = 0;
 
     pub(super) struct Master {
         file: File,
@@ -304,9 +307,13 @@ mod sys {
             cmd.current_dir(cwd);
         }
         // SAFETY: runs in the child between fork and exec, calling only the
-        // async-signal-safe `setsid` and `ioctl`; stdin is the slave by then.
+        // async-signal-safe `signal`, `setsid` and `ioctl`; stdin is the slave
+        // by then. Resetting SIGHUP to SIG_DFL keeps `hang_up` working even
+        // when the parent process inherited SIG_IGN (common under desktop
+        // launchers and background runners).
         unsafe {
             cmd.pre_exec(|| {
+                signal(SIGHUP, SIG_DFL);
                 check(setsid())?;
                 check(ioctl(0, consts::TIOCSCTTY as c_ulong, 0 as c_int))
             });
@@ -752,18 +759,25 @@ mod windows_tests {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::{
-        io::{Read, Write},
-        thread,
-        time::Duration,
-    };
+    use std::io::{Read, Write};
 
     use super::*;
 
-    /// Everything the program prints until its side closes.
-    fn read_all(master: &PtyMaster) -> String {
-        let mut reader = master.reader().unwrap();
-        let mut out = Vec::new();
+    /// Reads until `out` contains `needle` (or the program's side closes).
+    fn read_until(reader: &mut File, out: &mut Vec<u8>, needle: &str) {
+        let mut buf = [0u8; 4096];
+        while !String::from_utf8_lossy(out).contains(needle) {
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => out.extend_from_slice(&buf[..n]),
+                Err(e) if is_hangup(&e) => break,
+                Err(e) => panic!("read: {e}"),
+            }
+        }
+    }
+
+    /// Reads the rest of the program's output until its side closes.
+    fn read_remaining(reader: &mut File, out: &mut Vec<u8>) -> String {
         let mut buf = [0u8; 4096];
         loop {
             match reader.read(&mut buf) {
@@ -773,7 +787,14 @@ mod tests {
                 Err(e) => panic!("read: {e}"),
             }
         }
-        String::from_utf8_lossy(&out).into_owned()
+        String::from_utf8_lossy(out).into_owned()
+    }
+
+    /// Everything the program prints until its side closes.
+    fn read_all(master: &PtyMaster) -> String {
+        let mut reader = master.reader().unwrap();
+        let mut out = Vec::new();
+        read_remaining(&mut reader, &mut out)
     }
 
     fn sh(script: &str) -> PtyCommand {
@@ -803,20 +824,25 @@ mod tests {
 
     #[test]
     fn a_resize_reaches_the_program() {
-        let (master, mut child) = spawn(&sh("sleep 0.3; stty size"), PtySize::default()).unwrap();
-        thread::sleep(Duration::from_millis(50));
+        let (master, mut child) = spawn(&sh("echo ready; read line; stty size"), PtySize::default()).unwrap();
+        let mut reader = master.reader().unwrap();
+        let mut out = Vec::new();
+        read_until(&mut reader, &mut out, "ready");
         master.resize(PtySize { cols: 20, rows: 10 }).unwrap();
-        let out = read_all(&master);
+        master.writer().unwrap().write_all(b"\r").unwrap();
+        let out = read_remaining(&mut reader, &mut out);
         assert_eq!(child.wait().unwrap(), Some(0));
         assert!(out.contains("10 20"), "{out:?}");
     }
 
     #[test]
     fn a_hangup_ends_the_program() {
-        let (master, mut child) = spawn(&sh("sleep 30"), PtySize::default()).unwrap();
-        thread::sleep(Duration::from_millis(100));
+        let (master, mut child) = spawn(&sh("echo ready; exec sleep 30"), PtySize::default()).unwrap();
+        let mut reader = master.reader().unwrap();
+        let mut out = Vec::new();
+        read_until(&mut reader, &mut out, "ready");
         master.hang_up();
-        read_all(&master);
+        read_remaining(&mut reader, &mut out);
         assert_eq!(child.wait().unwrap(), None);
     }
 

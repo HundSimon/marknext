@@ -1,0 +1,21 @@
+# Repository Guidelines
+
+## Build, Dependency, and Test Hygiene
+
+These rules keep clean builds, incremental rebuilds, test runs, and disk usage fast. Most are enforced automatically by `tests/app/hygiene.rs` during `cargo test`.
+
+- **No scratch junk in `target/` or the repository.** Put upstream repo clones, benchmark binaries, diffs, and ad-hoc build outputs under `/tmp`, never inside `target/` or the project tree.
+- **Clean up worktrees immediately.** After merging a worktree branch, remove it (`git worktree remove <path> && git worktree prune`) and delete the merged branch (`git branch -d <branch>`). When working in a git worktree, set `CARGO_TARGET_DIR` to a shared path (for example the main checkout's `target/`) so each worktree does not duplicate gigabytes of compiled dependencies.
+- **Keep `default-features = false` on every `nsh-*` dependency** (including `[dev-dependencies]`). Default features on `nsh-engine` and `nsh-testing` pull QuickJS (`quickjs-jit-sys`), `nsh-js`, `nsh-updater`, `nsh-package`, and ~100+ extra crates into the graph.
+- **Keep dependency DWARF disabled in dev/test builds.** `[profile.dev.package."*"] debug = false` with `[profile.dev] debug = "line-tables-only"` preserves full file:line backtraces while shrinking debug binaries from ~800 MB to ~130 MB and preventing linker swap thrashing.
+- **Keep one integration test binary (`tests/app/`).** Add new integration tests as modules inside `tests/app/` (`tests/app/main.rs`), never as new top-level `tests/*.rs` files. Keep `[[bin]] test = false` and `[lib] doctest = false`.
+- **Keep headless tests fast, parallel, and leak-free.**
+  - Isolate each test with `TempDir` (dropped after `Headless`) and a per-test `EngineConfig::data_dir` so tests run concurrently and leave no files in `/tmp`.
+  - Use `Clock::manual(...)` + `app.fast_forward(...)` instead of wall-clock sleeps for timer-driven behavior (autosave, watcher polls, search debounce).
+  - Keep PTY tests deterministic: force `SHELL=/bin/sh` on Unix in the test harness and synchronize with explicit output handshakes rather than `sleep`.
+
+## Fast Local Commands
+
+- Unit tests only (~0.6 s): `cargo test --locked --lib`
+- Full test suite (unit + headless UI + hygiene guardrails): `cargo test --locked`
+- Release build: `cargo build --locked --release`

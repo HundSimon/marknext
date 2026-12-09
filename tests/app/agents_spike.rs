@@ -6,7 +6,7 @@
 //! `VtEmulator` shows. Run by hand:
 //!
 //! ```sh
-//! cargo test --test agents_spike -- --ignored --nocapture
+//! cargo test --test app agents_in_the_built_in_emulator -- --ignored --nocapture
 //! ```
 
 use std::{
@@ -19,6 +19,8 @@ use std::{
 
 use nsh_app_marknext::term::pty::{self, PtyCommand, PtySize};
 use nsh_base::{TerminalEmulator, TerminalEmulatorEvent, TerminalSize, VtEmulator};
+
+use crate::TempDir;
 
 /// The control sequences a program sent, by kind.
 #[derive(Default)]
@@ -96,12 +98,11 @@ fn on_path(program: &str) -> bool {
 
 fn run(program: &str) {
     let size = PtySize { cols: 100, rows: 30 };
-    let dir = std::env::temp_dir().join(format!("marknext-agent-spike-{program}"));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new(&format!("agent-spike-{program}"));
     let command = PtyCommand::new(program)
         .env("TERM", "xterm-256color")
         .env("COLORTERM", "truecolor")
-        .cwd(&dir);
+        .cwd(dir.path());
     let (master, mut child) = pty::spawn(&command, size).unwrap();
     let mut reader = master.reader().unwrap();
     let mut writer = master.writer().unwrap();

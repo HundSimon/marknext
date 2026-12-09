@@ -12,10 +12,13 @@ license = "GPL-3.0-or-later"
 [lib]
 name = "nsh_app_marknext"
 path = "src/lib.rs"
+doctest = false
 
 [[bin]]
 name = "marknext"
 path = "src/main.rs"
+test = false
+doctest = false
 
 # Dependency policy (docs/PLAN.md, "Dependency budget"): nsh is pinned exactly
 # with only the features the app uses; every other direct dependency must
@@ -36,10 +39,20 @@ nsh-platform-macos = { version = "=0.8.1", default-features = false, features = 
 [target.'cfg(target_os = "windows")'.dependencies]
 nsh-platform-windows = { version = "=0.8.1", default-features = false, features = ["rich-editor", "editor", "term", "highlight", "math", "svg"] }
 
+[profile.dev]
+# Line tables keep full file:line backtraces in panics and test failures while
+# cutting local object size and link time dramatically.
+debug = "line-tables-only"
+
+# Dependencies do not need DWARF in dev/test builds: dropping it avoids linking
+# ~800 MB debug binaries and multi-gigabyte linker memory spikes.
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 lto = "thin"
 strip = true
 
 [dev-dependencies]
-nsh-engine = "=0.8.1"
-nsh-testing = "=0.8.1"
+nsh-engine = { version = "=0.8.1", default-features = false }
+nsh-testing = { version = "=0.8.1", default-features = false }

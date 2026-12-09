@@ -1,20 +1,19 @@
 //! Milestone 0 spike: costs of a 6,000-line document.
 //!
-//! Times parsing and serializing with nsh's `MarkdownFormat`, then opens the
+//! Times parsing and serializing with Marknext's format, then opens the
 //! document in the headless engine and times single keystrokes from input
 //! to a settled frame. Headless numbers leave out GTK drawing, so they are a
 //! floor for what a window shows. Run by hand:
 //!
 //! ```sh
-//! cargo test --release --test perf_spike -- --ignored --nocapture
+//! cargo test --release --test app a_six_thousand_line_document -- --ignored --nocapture
 //! ```
 
 use std::time::{Duration, Instant};
 
-use nsh_app_marknext::{App, doc::Document, startup};
-use nsh_core::{Size, platform::{Environment, Os}, prelude::px};
-use nsh_engine::{EngineConfig, Root};
-use nsh_testing::Headless;
+use nsh_app_marknext::{doc::Document, startup};
+
+use crate::{TempDir, start_headless};
 
 /// 6,000 lines of mixed blocks.
 fn sample() -> String {
@@ -46,21 +45,12 @@ fn a_six_thousand_line_document() {
     let out = doc.markdown();
     println!("serialize: {:?} ({} bytes, identical: {})", started.elapsed(), out.len(), out == text);
 
-    let dir = std::env::temp_dir().join(format!("marknext-perf-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("long.md");
+    let dir = TempDir::new("perf");
+    let path = dir.path().join("long.md");
     std::fs::write(&path, &text).unwrap();
-    startup::set(startup::Args { file: Some(path), help: false });
 
-    let viewport = Size::new(px(1100.0), px(760.0));
-    let config = EngineConfig {
-        viewport,
-        environment: Environment { window: viewport, os: Os::Linux, ..Environment::default() },
-        ..EngineConfig::new(Root::of::<App>())
-    };
     let started = Instant::now();
-    let mut app = Headless::start(config).unwrap();
-    app.first_render().unwrap();
+    let mut app = start_headless(startup::Args { file: Some(path), help: false }, dir.path().join("data"), false);
     app.wait_for("Section 0").unwrap();
     println!("headless start to first screen: {:?}", started.elapsed());
 
