@@ -272,3 +272,46 @@ fn a_document_in_no_blog_has_no_blog_fields() {
     assert!(!shows(&site.app, "Edit fields") && !shows(&site.app, "Hide fields"), "{:?}", site.texts());
     assert!(shows(&site.app, "3 words · 1 min read"), "{:?}", site.texts());
 }
+
+#[test]
+fn opening_another_post_reloads_front_matter_fields() {
+    let mut site = Site::new(
+        "blog-switch",
+        &[
+            ("hugo.toml", "baseURL = 'https://example.org/'\n"),
+            (
+                "content/posts/first.md",
+                "---\ntitle: First Title\ndate: 2026-01-02\ndraft: true\nslug: first-slug\ntags: [rust]\ncategories: [dev]\ndescription: First desc\n---\n\nFirst body.\n",
+            ),
+            (
+                "content/posts/second.md",
+                "---\ntitle: Second Title\ndate: 2025-05-06\ndraft: false\nslug: second-slug\ntags: [go]\ncategories: [ops]\ndescription: Second desc\n---\n\nSecond body.\n",
+            ),
+        ],
+        "content/posts/first.md",
+    );
+    assert!(shows(&site.app, "Draft: on"), "{:?}", site.texts());
+
+    let second = site.root.join("content/posts/second.md");
+    site.app.on_pick_paths(vec![second]).unwrap();
+    site.command("Open File");
+    assert!(site.until(|a| shows(a, "second.md")), "{:?}", site.texts());
+    assert!(shows(&site.app, "Draft: off"), "expected Draft: off in fields: {:?}", site.texts());
+
+    // Appending to each field verifies the inputs loaded second.md's values
+    // rather than retaining first.md's stale Input state.
+    site.app.type_text("id:post-title", "!").unwrap();
+    site.app.type_text("id:post-slug", "-2").unwrap();
+    site.app.type_text("id:post-tags", ", zig").unwrap();
+    site.app.type_text("id:post-categories", ", web").unwrap();
+    site.app.type_text("id:post-description", "!").unwrap();
+    site.app.fast_forward(Duration::from_millis(1100)).unwrap();
+
+    let text = site.read("content/posts/second.md");
+    assert!(text.contains("title: Second Title!\n"), "stale title: {text}");
+    assert!(text.contains("date: 2025-05-06\n"), "stale date: {text}");
+    assert!(text.contains("slug: second-slug-2\n"), "stale slug: {text}");
+    assert!(text.contains("tags: [go, zig]\n"), "stale tags: {text}");
+    assert!(text.contains("categories: [ops, web]\n"), "stale categories: {text}");
+    assert!(text.contains("description: Second desc!\n"), "stale description: {text}");
+}

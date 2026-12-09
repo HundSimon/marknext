@@ -58,11 +58,8 @@ impl Ctx {
             return;
         }
         *self.fm_node.borrow_mut() = node.clone();
-        let text = node.map(|n| n.text_content()).unwrap_or_default();
-        if *self.fm_seen.borrow() != text {
-            *self.fm_seen.borrow_mut() = text;
-            self.fm_mount.update(|n| *n += 1);
-        }
+        *self.fm_seen.borrow_mut() = node.map(|n| n.text_content()).unwrap_or_default();
+        self.fm_mount.update(|n| *n += 1);
     }
 
     /// Brings the blog state in line with the document: its site and
@@ -290,12 +287,10 @@ impl Ctx {
         }
         let style = fm.get(keys.date).and_then(|d| time::style_of(&d.text())).unwrap_or(site.kind.date_style());
         fm.set(keys.date, Some(&Field::Date(time::format(&now, style))));
-        *self.fm_seen.borrow_mut() = fm.text();
         if let Err(e) = self.document.set_front_matter(&fm) {
             self.say(e);
             return;
         }
-        *self.fm_node.borrow_mut() = self.document.front_matter_node();
         if let Err(e) = self.document.save() {
             self.say(e);
             return;
@@ -685,11 +680,14 @@ pub(super) fn front_matter_form(ctx: &Ctx) -> front::Form {
     let ctx = ctx.clone();
     Rc::new(move |_: &NodeViewCx| {
         let ctx = ctx.clone();
+        let generation = std::cell::Cell::new(0u64);
         view()
             .child(dynamic(move || {
                 ctx.fm_mount.get();
                 let site = ctx.site.get();
-                fields(&ctx, site.as_ref())
+                let next = generation.get().wrapping_add(1);
+                generation.set(next);
+                fields(&ctx, site.as_ref(), next)
             }))
             .into_element()
     })
@@ -697,7 +695,7 @@ pub(super) fn front_matter_form(ctx: &Ctx) -> front::Form {
 
 /// The post's fields: title, date and draft, slug, tags, categories and
 /// description in the keys its generator reads, then its other keys.
-fn fields(ctx: &Ctx, site: Option<&Site>) -> AnyElement {
+fn fields(ctx: &Ctx, site: Option<&Site>, generation: u64) -> AnyElement {
     let fm = ctx.document.front_matter();
     let keys = ctx.keys();
     let get = |key: &str| fm.as_ref().and_then(|f| f.get(key));
@@ -739,6 +737,7 @@ fn fields(ctx: &Ctx, site: Option<&Site>) -> AnyElement {
     let text_of = |key: &str| get(key).map(|v| v.text()).unwrap_or_default();
     let list_of = |key: &str| get(key).map(|v| v.list()).unwrap_or_default();
     let mut form = view()
+        .key(format!("post-fields-{generation}"))
         .gap_2()
         .pb_4()
         .border_b_1()
