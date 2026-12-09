@@ -161,6 +161,21 @@ fn publishing_a_jekyll_draft_moves_it_into_the_posts() {
     assert!(shows(&site.app, &moved.file_name().unwrap().to_string_lossy()), "{:?}", site.texts());
 }
 
+/// Commands that show a dialog work from the palette too, which closes as
+/// they start.
+#[test]
+fn open_file_and_open_folder_work_from_the_palette() {
+    let mut site = Site::new("open-folder", &[("a/one.md", "# One\n"), ("b/two.md", "# Two\n"), ("b/three.md", "# Three\n")], "a/one.md");
+    let b = site.root.join("b");
+    site.app.on_pick_paths(vec![b.join("two.md")]).unwrap();
+    site.command("Open File");
+    assert!(site.until(|a| shows(a, "Two")), "{:?}", site.texts());
+    site.app.on_pick_paths(vec![b]).unwrap();
+    site.command("Open Folder");
+    assert!(site.until(|a| shows(a, "three.md")), "{:?}", site.texts());
+    assert!(site.texts().iter().any(|t| t.starts_with("Opened folder")), "{:?}", site.texts());
+}
+
 #[test]
 fn a_document_in_no_blog_has_no_blog_fields() {
     let site = Site::new("blog-none", &[("notes/plain.md", "# Plain\n\nJust notes.\n")], "notes/plain.md");

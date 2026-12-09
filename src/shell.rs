@@ -347,6 +347,8 @@ impl Ctx {
     fn open_folder(&self, dir: PathBuf) {
         let dir = std::path::absolute(&dir).unwrap_or(dir);
         self.set_workspace(Some(dir.clone()));
+        // A blog's folder brings its posts even before a post is open.
+        self.update_blog();
         self.sidebar.set(Some(Sidebar::Files));
         self.say(format!("Opened folder {}", dir.display()));
         self.remember();
@@ -1806,7 +1808,10 @@ pub fn shell() -> impl IntoElement {
                         .test_id("palette")
                         .on_select(move |id: &SharedString| {
                             on_select.close_palette();
-                            on_select.run(id);
+                            // Under the window, not the palette: tasks the
+                            // command starts (a file dialog, a scan) would
+                            // end with the palette as it closes.
+                            on_select.ai.owner.run(|| on_select.run(id));
                         })
                         .on_cancel(move || close_too.close_palette())
                         .w(px(if own_items && !ask { 640.0 } else { 520.0 }))
