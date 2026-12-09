@@ -82,6 +82,22 @@ impl Ctx {
         }
     }
 
+    pub(super) fn set_shortcut_hints(&self, show: bool) {
+        if self.shortcut_hints.get_untracked() == show {
+            return;
+        }
+        self.shortcut_hints.set(show);
+        // True is the default: omit from settings.json unless turned off.
+        let value = (!show).then_some(Value::Bool(false));
+        if self.write_setting(&["shortcut_hints"], value) {
+            self.say(if show { "Shortcut hints shown" } else { "Shortcut hints hidden" });
+        }
+    }
+
+    pub(super) fn toggle_shortcut_hints(&self) {
+        self.set_shortcut_hints(!self.shortcut_hints.get_untracked());
+    }
+
     /// Makes AI actions use the runner `name`, or the first installed one.
     pub(super) fn set_ai_runner(&self, name: Option<String>) {
         if self.ai_runner.get_untracked() == name {
@@ -99,7 +115,7 @@ impl Ctx {
 
     /// Opens `settings.json` or `keymap.json` in the system's editor,
     /// making it first when there is none.
-    fn edit_config_file(&self, name: &str, empty: &str) {
+    pub(super) fn edit_config_file(&self, name: &str, empty: &str) {
         let Some(dir) = &self.config_dir else {
             self.say("No config folder: neither the home folder nor XDG_CONFIG_HOME is set");
             return;
@@ -120,6 +136,7 @@ impl Ctx {
         if self.settings_open.get_untracked() {
             self.close_settings();
         } else {
+            self.shortcuts_open.set(false);
             self.settings_open.set(true);
         }
     }
@@ -482,6 +499,26 @@ fn appearance_pane(ctx: &Ctx, compact: bool) -> AnyElement {
         )
     };
 
+    let shortcut_hints = ctx.shortcut_hints;
+    let hints_toggle = {
+        let (show_ctx, hide_ctx) = (ctx.clone(), ctx.clone());
+        ui::segmented_track()
+            .child(ui::segmented_option(
+                "Show",
+                "settings:shortcut-hints:show",
+                Some(AccessibilityRole::Radio),
+                move || shortcut_hints.get(),
+                move || show_ctx.set_shortcut_hints(true),
+            ))
+            .child(ui::segmented_option(
+                "Hide",
+                "settings:shortcut-hints:hide",
+                Some(AccessibilityRole::Radio),
+                move || !shortcut_hints.get(),
+                move || hide_ctx.set_shortcut_hints(false),
+            ))
+    };
+
     let layout_card = ui::card()
         .child(
             view()
@@ -516,6 +553,28 @@ fn appearance_pane(ctx: &Ctx, compact: bool) -> AnyElement {
                         .child(text("Side panel font size").text_xs().text_color(move || theme().muted_foreground)),
                 )
                 .child(agent_stepper),
+        )
+        .child(ui::hairline())
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .px_3()
+                .py_3()
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .gap(px(2.0))
+                        .child(text("Shortcut hints").text_xs().font_weight(FontWeight::MEDIUM))
+                        .child(
+                            text("Keycaps in palette, tooltips & dialogs")
+                                .text_xs()
+                                .text_color(move || theme().muted_foreground),
+                        ),
+                )
+                .child(hints_toggle),
         );
 
     view()
@@ -526,7 +585,8 @@ fn appearance_pane(ctx: &Ctx, compact: bool) -> AnyElement {
 }
 
 fn ai_pane(ctx: &Ctx) -> AnyElement {
-    let ask_shortcut = if os() == nsh_core::platform::Os::MacOs { "Ask AI (Cmd+J)" } else { "Ask AI (Ctrl+J)" };
+    let ask_key = ctx.shortcut("ai::Ask");
+    let show_hints = ctx.shortcut_hints;
     let runner_availability = ctx.runner_available;
     let chosen = ctx.ai_runner;
     let runner_list = {
@@ -596,8 +656,27 @@ fn ai_pane(ctx: &Ctx) -> AnyElement {
                     view()
                         .flex_row()
                         .items_center()
+                        .gap_2()
                         .child(view().flex_1().child(group_label("Inline AI runner")))
-                        .child(text(ask_shortcut).text_xs().text_color(move || theme().muted_foreground)),
+                        .child(when(
+                            move || show_hints.get() && ask_key.is_some(),
+                            {
+                                let ask_key = ctx.shortcut("ai::Ask");
+                                move || {
+                                    let mut hint = view()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(5.0))
+                                        .child(text("Ask AI").text_xs().text_color(move || theme().muted_foreground));
+                                    if let Some(key) = ask_key.as_deref()
+                                        && let Some(badges) = ui::shortcut_keys(key)
+                                    {
+                                        hint = hint.child(badges);
+                                    }
+                                    hint
+                                }
+                            },
+                        )),
                 )
                 .child(runner_list),
         )
@@ -745,7 +824,9 @@ pub(super) fn settings_dialog(ctx: &Ctx) -> impl Fn() -> AnyElement + 'static {
             .child(dynamic(move || {
                 let compact = compact_viewport.get();
                 let ctx = body_ctx.clone();
-                let (edit_settings, edit_keymap, close) = (ctx.clone(), ctx.clone(), ctx.clone());
+                let (edit_settings, edit_keymap, open_shortcuts, close) = (ctx.clone(), ctx.clone(), ctx.clone(), ctx.clone());
+                let show_hints = ctx.shortcut_hints;
+                let shortcuts_key = ctx.shortcut("help::Shortcuts");
 
                 let content = {
                     let ctx = ctx.clone();
@@ -801,9 +882,12 @@ pub(super) fn settings_dialog(ctx: &Ctx) -> impl Fn() -> AnyElement + 'static {
                                                     .child(when(has_site, move || seg(SettingsTab::Blog))),
                                             ),
                                         )
-                                        .child(ui::quiet_button("×", "settings:close", "Close settings", || false, move || {
-                                            close.close_settings()
-                                        })),
+                                        .child(
+                                            ui::quiet_button("×", "settings:close", "Close settings", || false, move || {
+                                                close.close_settings()
+                                            })
+                                            .tooltip(ui::shortcut_tooltip("Close", Some("escape".into()), show_hints)),
+                                        ),
                                 )
                                 .child(
                                     scroll()
@@ -829,6 +913,12 @@ pub(super) fn settings_dialog(ctx: &Ctx) -> impl Fn() -> AnyElement + 'static {
                                         .child(ui::inline_link("keymap.json", "settings:edit-keymap", move || {
                                             edit_keymap.edit_config_file(settings::KEYMAP_FILE, "[]\n")
                                         }))
+                                        .child(
+                                            ui::quiet_button("Shortcuts", "settings:open-shortcuts", "Keyboard shortcuts", || false, move || {
+                                                open_shortcuts.open_shortcuts()
+                                            })
+                                            .tooltip(ui::shortcut_tooltip("Keyboard Shortcuts", shortcuts_key.clone(), show_hints)),
+                                        )
                                         .child(view().flex_1())
                                         .child(text("Saved automatically").text_xs().text_color(move || theme().muted_foreground)),
                                 ),
@@ -900,6 +990,32 @@ pub(super) fn settings_dialog(ctx: &Ctx) -> impl Fn() -> AnyElement + 'static {
                                                         .text_color(move || theme().muted_foreground)
                                                         .opacity(0.8),
                                                 )
+                                                .child(
+                                                    button()
+                                                        .on_press(move || open_shortcuts.open_shortcuts())
+                                                        .test_id("settings:open-shortcuts")
+                                                        .accessibility_label(Some(SharedString::from("Keyboard Shortcuts")))
+                                                        .tooltip(ui::shortcut_tooltip("Keyboard Shortcuts", shortcuts_key.clone(), show_hints))
+                                                        .flex_row()
+                                                        .items_center()
+                                                        .gap_2()
+                                                        .w_full()
+                                                        .h(px(26.0))
+                                                        .px_2()
+                                                        .rounded(px(6.0))
+                                                        .border_1()
+                                                        .border_color(nsh_core::color::rgba(0))
+                                                        .hover(|s| s.bg(theme().accent))
+                                                        .active(|s| s.opacity(0.75))
+                                                        .focus_visible(|s| s.border_color(theme().ring))
+                                                        .child(
+                                                            text("Shortcuts")
+                                                                .text_xs()
+                                                                .flex_1()
+                                                                .truncate()
+                                                                .text_color(move || theme().muted_foreground),
+                                                        ),
+                                                )
                                                 .child(ui::rail_link("settings.json", "settings:edit-settings", move || {
                                                     edit_settings.edit_config_file(settings::SETTINGS_FILE, "{}\n")
                                                 }))
@@ -928,9 +1044,12 @@ pub(super) fn settings_dialog(ctx: &Ctx) -> impl Fn() -> AnyElement + 'static {
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .flex_1(),
                                                 )
-                                                .child(ui::quiet_button("×", "settings:close", "Close settings", || false, move || {
-                                                    close.close_settings()
-                                                })),
+                                                .child(
+                                                    ui::quiet_button("×", "settings:close", "Close settings", || false, move || {
+                                                        close.close_settings()
+                                                    })
+                                                    .tooltip(ui::shortcut_tooltip("Close", Some("escape".into()), show_hints)),
+                                                ),
                                         )
                                         .child(
                                             scroll()

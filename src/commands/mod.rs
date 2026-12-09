@@ -15,6 +15,10 @@ pub mod fuzzy;
 
 use std::path::Path;
 
+use nsh_core::{
+    keymap::{Key, Keystroke},
+    platform::Os,
+};
 use serde_json::Value;
 
 /// When a command's keys work.
@@ -26,6 +30,17 @@ pub enum Region {
     Document,
     /// While the find bar shows, wherever the focus is.
     Find,
+}
+
+impl Region {
+    /// Human-readable scope label shown in the Keyboard Shortcuts reference.
+    pub fn label(self) -> &'static str {
+        match self {
+            Region::Global => "Anywhere",
+            Region::Document => "Document",
+            Region::Find => "Find bar",
+        }
+    }
 }
 
 /// A command: what the palette shows and what keys run it.
@@ -54,6 +69,7 @@ const fn document(id: &'static str, label: &'static str, group: &'static str, ke
 /// VS Code.
 pub const COMMANDS: &[Spec] = &[
     global("palette::Toggle", "Show All Commands", "View", &["mod+shift+p"]),
+    global("help::Shortcuts", "Keyboard Shortcuts", "View", &["mod+shift+/"]),
     document("file::New", "New File", "File", &["mod+n"]),
     document("file::Open", "Open File…", "File", &["mod+o"]),
     document("file::Save", "Save", "File", &["mod+s"]),
@@ -100,6 +116,7 @@ pub const COMMANDS: &[Spec] = &[
     document("file::ExportHtml", "Export as HTML…", "File", &[]),
     document("view::ToggleSourceMode", "Toggle Source Mode", "View", &["mod+/"]),
     document("view::FocusMode", "Toggle Focus Mode", "View", &["f8"]),
+    global("view::ToggleShortcutHints", "Toggle Shortcut Hints", "View", &[]),
     global("view::ToggleSidebar", "Toggle Sidebar", "View", &["mod+shift+l"]),
     global("view::ShowFiles", "Show Files", "View", &["mod+shift+e"]),
     global("view::ShowOutline", "Show Outline", "View", &[]),
@@ -191,6 +208,10 @@ pub fn keymap(user: Option<&str>, macos: bool) -> (Vec<Binding>, Vec<String>) {
         if remove {
             bindings.retain(|b| !(b.key == key && b.command == spec.id));
         } else {
+            if let Err(e) = Keystroke::parse_with(&key, macos) {
+                problems.push(format!("keymap.json: {e}"));
+                continue;
+            }
             // A key runs one command: the user's binding replaces others.
             bindings.retain(|b| b.key != key);
             bindings.push(Binding { key, command: spec.id, region: spec.region });
@@ -211,9 +232,80 @@ pub fn load_keymap(path: &Path, macos: bool) -> (Vec<Binding>, Vec<String>) {
     }
 }
 
-/// The first key bound to `command`, for the palette.
+/// The active primary key bound to `command`, preferring user overrides from
+/// `keymap.json` (which are appended after defaults).
 pub fn shortcut<'a>(bindings: &'a [Binding], command: &str) -> Option<&'a str> {
-    bindings.iter().find(|b| b.command == command).map(|b| b.key.as_str())
+    bindings.iter().rfind(|b| b.command == command).map(|b| b.key.as_str())
+}
+
+/// Every key currently bound to `command`, newest (user overrides) first.
+pub fn shortcuts<'a>(bindings: &'a [Binding], command: &str) -> Vec<&'a str> {
+    bindings.iter().rev().filter(|b| b.command == command).map(|b| b.key.as_str()).collect()
+}
+
+/// Individual keycap labels for `keystroke` on `os` (using Apple symbols when
+/// `apple`): `["Ctrl", "Shift", "P"]` on Linux/Windows, `["⇧", "⌘", "P"]` on
+/// macOS.
+pub fn key_tokens(keystroke: Keystroke, os: Os, apple: bool) -> Vec<String> {
+    let m = keystroke.modifiers;
+    let mut tokens = Vec::with_capacity(5);
+    if apple {
+        for (on, glyph) in [(m.ctrl, "⌃"), (m.alt, "⌥"), (m.shift, "⇧"), (m.cmd, "⌘")] {
+            if on {
+                tokens.push(glyph.to_owned());
+            }
+        }
+    } else {
+        let cmd = match os {
+            Os::Windows => "Win",
+            Os::Web => "Meta",
+            _ => "Super",
+        };
+        for (on, name) in [(m.ctrl, "Ctrl"), (m.alt, "Alt"), (m.shift, "Shift"), (m.cmd, cmd)] {
+            if on {
+                tokens.push(name.to_owned());
+            }
+        }
+    }
+    let named = |mac: &'static str, other: &'static str| if apple { mac } else { other };
+    let key = match keystroke.key {
+        Key::Char(' ') => "Space".to_owned(),
+        Key::Char(c) => c.to_ascii_uppercase().to_string(),
+        Key::F(n) => format!("F{n}"),
+        Key::Enter => named("↩", "Enter").to_owned(),
+        Key::Escape => named("⎋", "Esc").to_owned(),
+        Key::Tab => named("⇥", "Tab").to_owned(),
+        Key::Backspace => named("⌫", "Backspace").to_owned(),
+        Key::Delete => named("⌦", "Del").to_owned(),
+        Key::Insert => named("Help", "Ins").to_owned(),
+        Key::Up => "↑".to_owned(),
+        Key::Down => "↓".to_owned(),
+        Key::Left => "←".to_owned(),
+        Key::Right => "→".to_owned(),
+        Key::Home => named("↖", "Home").to_owned(),
+        Key::End => named("↘", "End").to_owned(),
+        Key::PageUp => named("⇞", "PgUp").to_owned(),
+        Key::PageDown => named("⇟", "PgDn").to_owned(),
+    };
+    tokens.push(key);
+    tokens
+}
+
+/// Individual keycap labels for a raw keystroke string (such as `"mod+shift+p"`),
+/// or `None` when it is not a valid keystroke.
+pub fn format_tokens(key: &str, os: Os, apple: bool) -> Option<Vec<String>> {
+    Keystroke::parse_with(key, apple).ok().map(|k| key_tokens(k, os, apple))
+}
+
+/// Display label for a raw keystroke string (`"Ctrl+Shift+P"` or `"⇧⌘P"`).
+pub fn format_label(key: &str, os: Os, apple: bool) -> Option<String> {
+    Keystroke::parse_with(key, apple).ok().map(|k| k.label(os, apple))
+}
+
+/// Active display label for `command`, formatted for `os` / `apple`.
+pub fn shortcut_label(bindings: &[Binding], command: &str, os: Os, apple: bool) -> Option<String> {
+    let key = shortcut(bindings, command)?;
+    format_label(key, os, apple)
 }
 
 fn normalize_key(key: &str) -> String {
@@ -261,6 +353,7 @@ mod tests {
         let (bindings, problems) = keymap(Some(user), false);
         assert_eq!(problems, vec!["keymap.json: unknown command nope::Nothing".to_owned()]);
         assert!(bindings.iter().any(|b| b.key == "ctrl+alt+s" && b.command == "file::SaveAs"));
+        assert_eq!(shortcut(&bindings, "file::SaveAs"), Some("ctrl+alt+s"));
         assert_eq!(shortcut(&bindings, "file::QuickOpen"), None);
         assert_eq!(bindings.iter().filter(|b| b.key == "mod+b").count(), 1);
         assert_eq!(bindings.iter().find(|b| b.key == "mod+b").unwrap().command, "file::Save");
@@ -271,5 +364,61 @@ mod tests {
         let (bindings, problems) = keymap(Some("{ not json"), false);
         assert_eq!(problems.len(), 1);
         assert_eq!(shortcut(&bindings, "file::Save"), Some("mod+s"));
+    }
+
+    #[test]
+    fn invalid_user_keystrokes_are_reported_and_skipped() {
+        let user = r#"[
+            { "key": "not+a+real+key", "command": "file::Save" },
+            { "key": "ctrl+alt+s", "command": "file::SaveAs" }
+        ]"#;
+        let (bindings, problems) = keymap(Some(user), false);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("keymap.json:"));
+        assert_eq!(shortcut(&bindings, "file::Save"), Some("mod+s"));
+        assert!(bindings.iter().any(|b| b.key == "ctrl+alt+s" && b.command == "file::SaveAs"));
+    }
+
+    #[test]
+    fn format_tokens_handles_platforms_and_special_keys() {
+        assert_eq!(
+            format_tokens("mod+shift+p", Os::Linux, false),
+            Some(vec!["Ctrl".into(), "Shift".into(), "P".into()])
+        );
+        assert_eq!(
+            format_tokens("mod+shift+p", Os::MacOs, true),
+            Some(vec!["⇧".into(), "⌘".into(), "P".into()])
+        );
+        assert_eq!(
+            format_tokens("mod+alt+plus", Os::Linux, false),
+            Some(vec!["Ctrl".into(), "Alt".into(), "=".into()])
+        );
+        assert_eq!(
+            format_tokens("mod+alt+minus", Os::Windows, false),
+            Some(vec!["Ctrl".into(), "Alt".into(), "-".into()])
+        );
+        assert_eq!(
+            format_tokens("ctrl+pagedown", Os::MacOs, true),
+            Some(vec!["⌃".into(), "⇟".into()])
+        );
+        assert_eq!(
+            format_tokens("mod+shift+/", Os::Linux, false),
+            Some(vec!["Ctrl".into(), "Shift".into(), "/".into()])
+        );
+        assert_eq!(format_label("mod+z", Os::Linux, false).as_deref(), Some("Ctrl+Z"));
+        assert_eq!(format_label("mod+z", Os::MacOs, true).as_deref(), Some("⌘Z"));
+        // Every default command binding parses cleanly on both Linux and macOS.
+        for macos in [false, true] {
+            let (bindings, _) = keymap(None, macos);
+            let target_os = if macos { Os::MacOs } else { Os::Linux };
+            for binding in &bindings {
+                assert!(
+                    format_tokens(&binding.key, target_os, macos).is_some(),
+                    "failed to format default key {:?} for {}",
+                    binding.key,
+                    binding.command
+                );
+            }
+        }
     }
 }

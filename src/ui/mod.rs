@@ -4,8 +4,10 @@
 
 use std::collections::BTreeMap;
 
-use nsh_base::{button, rich_editor::view::RichEditorClasses, theme, tokens_of};
+use nsh_base::{ButtonElement, TooltipElement, button, rich_editor::view::RichEditorClasses, theme, tokens_of, tooltip};
 use nsh_core::{element::desktop::current_window, prelude::*};
+
+use crate::commands;
 
 /// The theme file, as `nsh.json` names it.
 pub const THEME: &str = include_str!("../../theme.json");
@@ -189,7 +191,7 @@ pub fn quiet_button(
     accessibility_label: impl Into<SharedString>,
     disabled: impl Fn() -> bool + 'static,
     on_press: impl Fn() + 'static,
-) -> impl IntoElement {
+) -> ButtonElement {
     let label: SharedString = label.into();
     let a11y: SharedString = accessibility_label.into();
     button()
@@ -250,7 +252,7 @@ pub fn tab_button(
     id: impl AsRef<str>,
     active: impl Fn() -> bool + Clone + 'static,
     on_press: impl Fn() + 'static,
-) -> impl IntoElement {
+) -> ButtonElement {
     let label: SharedString = label.into();
     let (selected, line, fg) = (active.clone(), active.clone(), active);
     button()
@@ -421,4 +423,99 @@ pub fn inline_link(
         .focus_visible(|s| s.border_color(theme().ring))
         .child(text(label).text_xs().text_color(move || theme().muted_foreground))
         .child(text("↗").text_xs().text_color(move || theme().muted_foreground).opacity(0.65))
+}
+
+/// A single tactile keycap pill (for example `Ctrl`, `Shift`, `P`, or `⌘`).
+pub fn kbd(token: impl Into<SharedString>) -> View {
+    let token: SharedString = token.into();
+    view()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .min_w(px(18.0))
+        .h(px(18.0))
+        .px(px(5.0))
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(move || theme().border)
+        .bg(move || theme().background)
+        .child(
+            text(token)
+                .text_size(Points(11.0))
+                .app_class("font-mono")
+                .text_color(move || theme().muted_foreground),
+        )
+}
+
+/// A horizontal row of individual [`kbd`] keycaps.
+pub fn kbd_row(tokens: &[String], apple: bool, a11y: Option<String>) -> View {
+    let mut row = view()
+        .flex_row()
+        .items_center()
+        .flex_shrink_0()
+        .gap(px(if apple { 2.0 } else { 3.0 }));
+    if let Some(label) = a11y {
+        row = row.label(label);
+    }
+    for token in tokens {
+        row = row.child(kbd(token.clone()));
+    }
+    row
+}
+
+/// Individual keycaps for a literal sequence of tokens (such as `["↑", "↓"]` or `["[["]`).
+pub fn literal_keys(tokens: &[&str]) -> View {
+    let owned: Vec<String> = tokens.iter().map(|t| (*t).to_owned()).collect();
+    kbd_row(&owned, false, None)
+}
+
+/// Individual platform-formatted keycaps for a raw keystroke string (such as
+/// `"mod+shift+p"`), or `None` if it does not parse.
+pub fn shortcut_keys(key: &str) -> Option<View> {
+    let target_os = os();
+    let apple = apple_keys();
+    let tokens = commands::format_tokens(key, target_os, apple)?;
+    let label = commands::format_label(key, target_os, apple);
+    Some(kbd_row(&tokens, apple, label))
+}
+
+/// One `[keycaps] description` pair used inside hint bars.
+pub fn key_hint(keys: View, description: &'static str) -> View {
+    view()
+        .flex_row()
+        .items_center()
+        .flex_shrink_0()
+        .gap(px(5.0))
+        .child(keys)
+        .child(text(description).text_xs().text_color(move || theme().muted_foreground))
+}
+
+/// A compact tooltip displaying `label` and optional individual keycaps for `key`.
+/// Automatically disables itself while `enabled` is `false`.
+pub fn shortcut_tooltip(
+    label: impl Into<SharedString>,
+    key: Option<String>,
+    enabled: Signal<bool>,
+) -> TooltipElement {
+    let label: SharedString = label.into();
+    let mut content = view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(text(label).text_xs().text_color(move || theme().popover_foreground));
+    if let Some(key) = key
+        && let Some(badges) = shortcut_keys(&key)
+    {
+        content = content.child(badges);
+    }
+    tooltip()
+        .disabled(move || !enabled.get())
+        .px_2()
+        .py_1()
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(move || theme().border)
+        .bg(move || theme().popover)
+        .child(content)
 }

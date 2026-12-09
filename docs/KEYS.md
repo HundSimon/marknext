@@ -1,7 +1,8 @@
 # Keys
 
-`mod` is Ctrl on Linux and Windows and Cmd on macOS. Every command is also in the palette (Ctrl+Shift+P), so a command
-without a key is one search away.
+`mod` is Ctrl on Linux and Windows and Cmd on macOS. Every command is also in the palette (Ctrl+Shift+P), with its
+active shortcut shown beside it as keycaps; press `mod+shift+/` to open the live, searchable **Keyboard Shortcuts**
+reference.
 
 Two keys differ on macOS, where the system already uses Cmd+H (hide the app) and Cmd+Shift+` (switch windows): find
 and replace is Cmd+Alt+F there, and inline code is Cmd+E.
@@ -13,6 +14,7 @@ These work whether the document or the agent panel has the focus.
 | Key | Command |
 |---|---|
 | mod+shift+p | Show all commands |
+| mod+shift+/ | Keyboard shortcuts reference |
 | mod+, | Settings |
 | ctrl+` | Toggle the agent panel |
 | mod+shift+l | Toggle the sidebar |
@@ -169,12 +171,14 @@ once: `marknext notes.md` while it runs opens `notes.md` in the window that is a
 ## Settings
 
 mod+, (or "Settings…" in the palette) toggles the two-pane settings modal: **Appearance** (visual system/light/dark
-theme picker, reading-width presets and fine stepper, and agent terminal text size), **AI Actions** (radio list of
+theme picker, reading-width presets and fine stepper, agent terminal text size, and a **Shortcut hints** toggle to show
+or hide keycap hints and tooltips across the palette, chrome controls, and dialogs), **AI Actions** (radio list of
 configured inline AI runners with their commands and availability), and a contextual **Blog** tab shown only when the
-open file or folder belongs to a blog. Each change takes effect immediately. Appearance and the AI runner are written to
-`settings.json` in the config folder, preserving every other key; column width and agent text size are kept with the
-session. Agent profiles, custom AI commands/actions, blog publish commands, and keybindings live in `settings.json` and
-`keymap.json`, linked from the modal's navigation rail, and take effect at the next start.
+open file or folder belongs to a blog. Each change takes effect immediately. Appearance, shortcut hints (`shortcut_hints`),
+and the AI runner are written to `settings.json` in the config folder, preserving every other key; column width and agent
+text size are kept with the session. Agent profiles, custom AI commands/actions, blog publish commands, and keybindings
+live in `settings.json` and `keymap.json`, linked from the modal's navigation rail alongside the **Shortcuts** reference,
+and take effect at the next start.
 
 ## Changing keys
 

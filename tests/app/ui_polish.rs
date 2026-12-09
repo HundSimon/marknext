@@ -220,3 +220,102 @@ fn settings_dialog_body_is_visible_in_a_normal_viewport() {
     app.press("id:settings:close").unwrap();
     app.wait_for_gone("Inline AI runner", Duration::from_secs(2)).unwrap();
 }
+
+#[test]
+fn command_palette_and_shortcuts_overlay_reflect_custom_keymap() {
+    let dir = TempDir::new("custom-keymap-ui");
+    let config = dir.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("keymap.json"),
+        r#"[
+            { "key": "ctrl+alt+s", "command": "file::SaveAs" },
+            { "key": "mod+p", "command": "-file::QuickOpen" }
+        ]"#,
+    )
+    .unwrap();
+    let note = dir.path().join("note.md");
+    std::fs::write(&note, TEXT).unwrap();
+    let args = startup::Args { file: Some(note), help: false, config_dir: Some(config) };
+    let mut app = crate::start_headless(args, dir.path().join("data"), true);
+    app.wait_for("Ready").unwrap();
+
+    // Command palette renders the custom rebinding as individual keycaps.
+    app.press_key("ctrl+shift+p").unwrap();
+    app.wait_for("Show All Commands").unwrap();
+    app.type_text("id:palette", "Save As").unwrap();
+    app.settle();
+    assert!(shows(&app, "Save As…"), "{:?}", app.screen().texts());
+    let texts = app.screen().texts();
+    assert!(texts.iter().any(|t| *t == "Ctrl"), "{texts:?}");
+    assert!(texts.iter().any(|t| *t == "Alt"), "{texts:?}");
+    assert!(texts.iter().any(|t| *t == "S"), "{texts:?}");
+    app.press_key("escape").unwrap();
+    app.press_key("escape").unwrap();
+    app.wait_for_gone("Show All Commands", Duration::from_secs(2)).unwrap();
+
+    // Keyboard Shortcuts overlay reflects both the rebinding and unbinding.
+    app.press_key("ctrl+shift+/").unwrap();
+    app.wait_for("Keyboard Shortcuts").unwrap();
+    app.type_text("id:shortcuts:filter", "Go to File").unwrap();
+    app.settle();
+    assert!(shows(&app, "Go to File…"), "{:?}", app.screen().texts());
+    assert!(shows(&app, "Palette only"), "{:?}", app.screen().texts());
+    app.press_key("escape").unwrap();
+    app.settle();
+    // First Escape clears the filter without closing the overlay.
+    assert!(shows(&app, "Keyboard Shortcuts"), "{:?}", app.screen().texts());
+    assert!(shows(&app, "New File"), "{:?}", app.screen().texts());
+    app.press_key("escape").unwrap();
+    app.wait_for_gone("Keyboard Shortcuts", Duration::from_secs(2)).unwrap();
+}
+
+#[test]
+fn keyboard_shortcuts_dialog_filters_and_fits_compact_viewport() {
+    config_home();
+    let dir = TempDir::new("compact-shortcuts");
+    let note = dir.path().join("note.md");
+    std::fs::write(&note, TEXT).unwrap();
+    let viewport = Size::new(px(500.0), px(420.0));
+    let mut config = EngineConfig {
+        viewport,
+        environment: Environment { window: viewport, os: Os::Linux, ..Environment::default() },
+        data_dir: Some(dir.path().join("data")),
+        ..EngineConfig::new(Root::of::<App>())
+    };
+    config.clock = Clock::manual(std::time::SystemTime::UNIX_EPOCH);
+    let mut app = {
+        let _boot = START_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        startup::set(startup::Args { file: Some(note), help: false, config_dir: None });
+        let mut app = Headless::start(config).unwrap();
+        app.first_render().unwrap();
+        app
+    };
+    app.wait_for("Ready").unwrap();
+
+    // Open Keyboard Shortcuts directly from Settings' shortcut action.
+    app.press_key("ctrl+,").unwrap();
+    app.wait_for("Reading width").unwrap();
+    app.press("id:settings:open-shortcuts").unwrap();
+    app.wait_for("Keyboard Shortcuts").unwrap();
+    assert_eq!(app.screen().count("id:settings"), Ok(0), "Settings should close when opening Shortcuts");
+
+    let dialog = app.screen().layout("id:shortcuts").unwrap().expect("Shortcuts dialog lays out");
+    let body = app.screen().layout("id:shortcuts:body").unwrap().expect("Shortcuts body lays out");
+    let close = app.screen().layout("id:shortcuts:close").unwrap().expect("Close button lays out");
+    let keymap_link = app.screen().layout("id:shortcuts:edit-keymap").unwrap().expect("Keymap link lays out");
+    assert!(dialog.bounds.size.width.0 <= viewport.width.0, "Shortcuts dialog overflowed width: {dialog:?}");
+    assert!(dialog.bounds.size.height.0 <= viewport.height.0, "Shortcuts dialog overflowed height: {dialog:?}");
+    assert!(body.bounds.size.height.0 >= 150.0, "Shortcuts body collapsed: {body:?}");
+    assert!(close.bounds.origin.y.0 + close.bounds.size.height.0 <= viewport.height.0, "Close button clipped: {close:?}");
+    assert!(keymap_link.bounds.size.width.0 >= 40.0, "Keymap link collapsed: {keymap_link:?}");
+
+    // Filtering narrows the list live.
+    app.type_text("id:shortcuts:filter", "table").unwrap();
+    app.settle();
+    assert!(shows(&app, "Insert Table"), "{:?}", app.screen().texts());
+    assert!(!shows(&app, "New File"), "{:?}", app.screen().texts());
+
+    app.press("id:shortcuts:close").unwrap();
+    app.wait_for_gone("Keyboard Shortcuts", Duration::from_secs(2)).unwrap();
+}

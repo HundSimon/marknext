@@ -108,6 +108,18 @@ pub fn appearance_name(appearance: Appearance) -> &'static str {
     }
 }
 
+/// The `shortcut_hints` setting: whether keycap hints and shortcut tooltips
+/// show in the UI (`true` when absent), and what was wrong with it.
+pub fn shortcut_hints(settings: Option<&Value>) -> (bool, Option<String>) {
+    match settings.and_then(|s| s.get("shortcut_hints")) {
+        None => (true, None),
+        Some(value) => match value.as_bool() {
+            Some(show) => (show, None),
+            None => (true, Some(format!("settings.json: \"shortcut_hints\" should be true or false, not {value}"))),
+        },
+    }
+}
+
 const RECENT_LIMIT: usize = 20;
 
 /// Recently opened files, newest first, kept in `file`.
@@ -327,6 +339,18 @@ mod tests {
         let odd = serde_json::json!({ "appearance": "sepia" });
         assert_eq!(appearance(Some(&odd)).0, Appearance::System);
         assert!(appearance(Some(&odd)).1.is_some());
+    }
+
+    #[test]
+    fn shortcut_hints_defaults_true_and_validates_booleans() {
+        assert_eq!(shortcut_hints(None), (true, None));
+        let off = serde_json::json!({ "shortcut_hints": false });
+        assert_eq!(shortcut_hints(Some(&off)), (false, None));
+        let on = serde_json::json!({ "shortcut_hints": true });
+        assert_eq!(shortcut_hints(Some(&on)), (true, None));
+        let bad = serde_json::json!({ "shortcut_hints": "no" });
+        assert_eq!(shortcut_hints(Some(&bad)).0, true);
+        assert!(shortcut_hints(Some(&bad)).1.is_some());
     }
 
     #[test]

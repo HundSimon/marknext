@@ -12,9 +12,10 @@ use std::{
 
 mod blog;
 mod preferences;
+mod shortcuts;
 
 use nsh_base::{
-    CommandItem, EditorApi, MarkdownOptions, TreeApi, TreeEntry, TreeItem, command, diff_view, dialog, editor, input,
+    CommandEntry, CommandItem, EditorApi, MarkdownOptions, TreeApi, TreeEntry, TreeItem, command, diff_view, dialog, editor, input,
     h_resizable, resizable_panel,
     rich_editor::view::{RichEditorChange, RichEditorPastedFiles, RichEditorSelection, rich_editor},
     text_view, theme, tree,
@@ -209,8 +210,14 @@ struct Ctx {
     stats_timer: Rc<RefCell<Option<Spawned<()>>>>,
     /// Where `settings.json` and `keymap.json` are.
     config_dir: Option<PathBuf>,
+    /// Active keybindings (defaults merged with `keymap.json`).
+    bindings: Rc<Vec<Binding>>,
     /// The settings dialog shows.
     settings_open: Signal<bool>,
+    /// The keyboard shortcuts reference dialog shows.
+    shortcuts_open: Signal<bool>,
+    /// Whether keycap hints and shortcut tooltips show in chrome.
+    shortcut_hints: Signal<bool>,
     /// Light, dark or the system's, as `settings.json` has it.
     appearance: Signal<Appearance>,
     /// The runner AI actions use, by name; `None` is the first installed.
@@ -243,6 +250,18 @@ struct Ctx {
 impl Ctx {
     fn say(&self, text: impl Into<String>) {
         self.status.set(SharedString::from(text.into()));
+    }
+
+    pub(super) fn shortcut(&self, id: &str) -> Option<String> {
+        commands::shortcut(&self.bindings, id).map(str::to_owned)
+    }
+
+    pub(super) fn shortcut_label(&self, id: &str) -> Option<String> {
+        commands::shortcut_label(&self.bindings, id, os(), apple_keys())
+    }
+
+    fn key_label(&self, key: &str) -> String {
+        commands::format_label(key, os(), apple_keys()).unwrap_or_else(|| key.to_owned())
     }
 
     fn refresh(&self) {
@@ -580,10 +599,11 @@ impl Ctx {
         if count > 0 {
             self.edited();
         }
+        let undo = self.key_label("mod+z");
         self.say(match count {
             0 => "No matches to replace".to_owned(),
-            1 => "Replaced 1 match (Ctrl+Z takes it back)".to_owned(),
-            n => format!("Replaced {n} matches (Ctrl+Z takes them back)"),
+            1 => format!("Replaced 1 match ({undo} takes it back)"),
+            n => format!("Replaced {n} matches ({undo} takes them back)"),
         });
         self.update_find_status();
     }
@@ -1044,7 +1064,8 @@ impl Ctx {
         match self.document.check_disk(pending) {
             DiskChange::None => {}
             DiskChange::Reloaded => {
-                self.say("Reloaded: the file changed on disk (Ctrl+Z takes it back)");
+                let undo = self.key_label("mod+z");
+                self.say(format!("Reloaded: the file changed on disk ({undo} takes it back)"));
                 self.changed_on_disk();
             }
             DiskChange::Merged => {
@@ -1078,7 +1099,12 @@ impl Ctx {
             Ok(()) => {
                 self.conflict.set(false);
                 self.compare.set(None);
-                self.say(if keep_mine { "Kept your version: it is on disk now" } else { "Took the version on disk (Ctrl+Z takes it back)" });
+                let undo = self.key_label("mod+z");
+                self.say(if keep_mine {
+                    "Kept your version: it is on disk now".to_owned()
+                } else {
+                    format!("Took the version on disk ({undo} takes it back)")
+                });
             }
             Err(e) => self.say(e),
         }
@@ -1165,7 +1191,8 @@ impl Ctx {
         let reply = actions::clean_reply(&pending.run.output.get_untracked());
         match self.document.put_blocks(&pending.blocks, &reply, below) {
             Ok(()) => {
-                self.say("Put in the reply (Ctrl+Z takes it out)");
+                let undo = self.key_label("mod+z");
+                self.say(format!("Put in the reply ({undo} takes it out)"));
                 let document = self.document.clone();
                 set_timeout(FLASH_TIME, move || document.clear_flash());
                 self.edited();
@@ -1220,6 +1247,7 @@ impl Ctx {
                     self.open_palette(PaletteMode::Commands);
                 }
             }
+            "help::Shortcuts" => self.toggle_shortcuts(),
             "file::New" => self.new_file(),
             "file::Open" => self.open(),
             "file::Save" => self.save(),
@@ -1285,11 +1313,15 @@ impl Ctx {
                 if self.source_mode.get_untracked() {
                     self.say("Focus mode works in the rich text view (Toggle Source Mode)");
                 } else if self.document.toggle_focus_mode() {
-                    self.say("Focus mode: the other blocks are dimmed (F8 again ends it)");
+                    match self.shortcut_label("view::FocusMode") {
+                        Some(key) => self.say(format!("Focus mode: the other blocks are dimmed ({key} again ends it)")),
+                        None => self.say("Focus mode: the other blocks are dimmed"),
+                    }
                 } else {
                     self.say("Focus mode is off");
                 }
             }
+            "view::ToggleShortcutHints" => self.toggle_shortcut_hints(),
             "edit::InsertImage" => self.insert_image_dialog(),
             "file::ExportHtml" => self.export_html(),
             "table::AddRowBelow" => self.table("addRowAfter"),
@@ -1372,10 +1404,12 @@ fn find_button(
     label: &'static str,
     a11y: &'static str,
     id: &'static str,
+    shortcut: Option<String>,
     disabled: impl Fn() -> bool + 'static,
 ) -> impl IntoElement {
-    let ctx = ctx.clone();
-    ui::quiet_button(label, id, a11y, disabled, move || ctx.run(id))
+    let run_ctx = ctx.clone();
+    ui::quiet_button(label, id, a11y, disabled, move || run_ctx.run(id))
+        .tooltip(ui::shortcut_tooltip(a11y, shortcut, ctx.shortcut_hints))
 }
 
 fn bind(ctx: &Ctx, bindings: &[Binding], region: Region) {
@@ -1439,6 +1473,7 @@ pub fn shell() -> impl IntoElement {
     let config_dir = args.config_dir.clone().or_else(settings::config_dir);
     let (settings_value, settings_problem) = settings::load_settings(config_dir.as_deref());
     let (appearance, appearance_problem) = settings::appearance(settings_value.as_ref());
+    let (shortcut_hints, shortcut_hints_problem) = settings::shortcut_hints(settings_value.as_ref());
     if appearance != Appearance::System {
         set_color_scheme(appearance);
     }
@@ -1460,6 +1495,14 @@ pub fn shell() -> impl IntoElement {
     if let Some(path) = document.path() {
         recent.add(&path);
     }
+    // The system the app runs on, as the engine reports it (tests run as
+    // Linux everywhere).
+    let macos = os() == nsh_core::platform::Os::MacOs;
+    let (bindings, keymap_problems) = match &config_dir {
+        Some(dir) => commands::load_keymap(&dir.join(settings::KEYMAP_FILE), macos),
+        None => commands::keymap(None, macos),
+    };
+    let bindings = Rc::new(bindings);
 
     let document_dirty = document.is_dirty();
     let ctx = Ctx {
@@ -1514,7 +1557,10 @@ pub fn shell() -> impl IntoElement {
         autosave: Rc::new(RefCell::new(None)),
         stats_timer: Rc::new(RefCell::new(None)),
         config_dir: config_dir.clone(),
+        bindings: bindings.clone(),
         settings_open: signal(false),
+        shortcuts_open: signal(false),
+        shortcut_hints: signal(shortcut_hints),
         appearance: signal(appearance),
         ai_runner: signal(ai_config.chosen.clone()),
         agent_available: signal(initial_agents),
@@ -1531,14 +1577,15 @@ pub fn shell() -> impl IntoElement {
         publish_command: Rc::new(publish_command),
     };
 
-    // The system the app runs on, as the engine reports it (tests run as
-    // Linux everywhere).
-    let macos = os() == nsh_core::platform::Os::MacOs;
-    let (bindings, problems) = match &config_dir {
-        Some(dir) => commands::load_keymap(&dir.join(settings::KEYMAP_FILE), macos),
-        None => commands::keymap(None, macos),
-    };
-    let problems: Vec<String> = problems.into_iter().chain(settings_problem).chain(appearance_problem).chain(profile_problems).chain(ai_problems).chain(publish_problem).collect();
+    let problems: Vec<String> = keymap_problems
+        .into_iter()
+        .chain(settings_problem)
+        .chain(appearance_problem)
+        .chain(shortcut_hints_problem)
+        .chain(profile_problems)
+        .chain(ai_problems)
+        .chain(publish_problem)
+        .collect();
     for problem in &problems {
         log::warn!("{problem}");
     }
@@ -1646,10 +1693,11 @@ pub fn shell() -> impl IntoElement {
             let pending = ctx.ai.pending.borrow();
             let Some(p) = pending.as_ref().filter(|p| p.id == id) else { return view().into_element() };
             let (output, state, title) = (p.run.output, p.run.state, p.title.clone());
-            let (primary_label, secondary_label, hint) = match p.mode {
-                Mode::Replace => ("Replace", "Insert below", "Enter replaces · Alt+Enter inserts below · Esc discards"),
-                Mode::Below => ("Insert below", "Replace", "Enter inserts below · Alt+Enter replaces · Esc discards"),
+            let (primary_label, secondary_label, enter_hint, alt_hint) = match p.mode {
+                Mode::Replace => ("Replace", "Insert below", "replaces", "inserts below"),
+                Mode::Below => ("Insert below", "Replace", "inserts below", "replaces"),
             };
+            let show_hints = ctx.shortcut_hints;
             let status = move || match state.get() {
                 RunState::Running => "Writing…".to_owned(),
                 RunState::Done => "Done".to_owned(),
@@ -1659,6 +1707,24 @@ pub fn shell() -> impl IntoElement {
             let (apply_main, apply_other, cancel) = (ctx.clone(), ctx.clone(), ctx.clone());
             let mut options = MarkdownOptions::default();
             options.streaming = true;
+            let hints_row = view()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex_row()
+                .items_center()
+                .child(when(show_hints, move || {
+                    let mut bar = view().flex_row().items_center().flex_wrap().gap_3().test_id("ai-preview-hints");
+                    if let Some(keys) = ui::shortcut_keys("enter") {
+                        bar = bar.child(ui::key_hint(keys, enter_hint));
+                    }
+                    if let Some(keys) = ui::shortcut_keys("alt+enter") {
+                        bar = bar.child(ui::key_hint(keys, alt_hint));
+                    }
+                    if let Some(keys) = ui::shortcut_keys("escape") {
+                        bar = bar.child(ui::key_hint(keys, "discards"));
+                    }
+                    bar
+                }));
             view()
                 .border_t_1()
                 .border_color(move || theme().border)
@@ -1687,8 +1753,11 @@ pub fn shell() -> impl IntoElement {
                         .flex_row()
                         .items_center()
                         .gap_2()
-                        .child(text(hint).text_xs().flex_1().truncate().text_color(move || theme().muted_foreground))
-                        .child(ui::quiet_button("Discard", "ai::Cancel", "Discard AI reply", || false, move || cancel.run("ai::Cancel")))
+                        .child(hints_row)
+                        .child(
+                            ui::quiet_button("Discard", "ai::Cancel", "Discard AI reply", || false, move || cancel.run("ai::Cancel"))
+                                .tooltip(ui::shortcut_tooltip("Discard AI reply", Some("escape".into()), show_hints)),
+                        )
                         .child(ui::push_button(secondary_label, "ai::ApplyOther", false, not_done, move || apply_other.run("ai::ApplyOther")))
                         .child(ui::push_button(primary_label, "ai::Apply", true, not_done, move || apply_main.run("ai::Apply"))),
                 )
@@ -1772,7 +1841,13 @@ pub fn shell() -> impl IntoElement {
                         .iter()
                         .map(|c| {
                             let item = CommandItem::new(c.id, c.label).group(c.group);
-                            match commands::shortcut(&bindings, c.id) {
+                            let key = commands::shortcut(&bindings, c.id).or(match c.id {
+                                "find::Close" | "ai::Cancel" => Some("escape"),
+                                "ai::Apply" => Some("enter"),
+                                "ai::ApplyOther" => Some("alt+enter"),
+                                _ => None,
+                            });
+                            match key {
                                 Some(keys) => item.shortcut(keys.to_owned()),
                                 None => item,
                             }
@@ -1905,6 +1980,75 @@ pub fn shell() -> impl IntoElement {
             let on_query = ctx.clone();
             let (close, close_too) = (ctx.clone(), ctx.clone());
             let on_select = ctx.clone();
+            let show_hints = ctx.shortcut_hints;
+            let palette_row = move |entry: &CommandEntry| {
+                let key = entry.shortcut.as_ref().map(|s| s.to_string());
+                let key_for_body = key.clone();
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .w_full()
+                    .child(text(entry.label.clone()).text_sm().flex_1().min_w(px(0.0)).truncate())
+                    .child(when(
+                        move || show_hints.get() && key.is_some(),
+                        move || {
+                            key_for_body
+                                .as_deref()
+                                .and_then(ui::shortcut_keys)
+                                .map(IntoElement::into_element)
+                                .unwrap_or_else(|| view().into_element())
+                        },
+                    ))
+            };
+            let empty_text = match mode {
+                PaletteMode::Commands => "No matching commands",
+                PaletteMode::Files => "No matching files",
+                PaletteMode::Headings => "No matching headings",
+                PaletteMode::Search => "No matching lines",
+                PaletteMode::Agents => "No installed agents found",
+                PaletteMode::Ask => "Type an instruction or choose an action",
+                PaletteMode::NewPost => "Type a title for the new post",
+                PaletteMode::LinkPost => "No matching posts",
+                PaletteMode::Shortcodes => "No matching shortcodes",
+            };
+            let palette_empty = view()
+                .px_3()
+                .py_4()
+                .items_center()
+                .child(text(empty_text).text_xs().text_color(move || theme().muted_foreground));
+            let palette_footer = when(show_hints, move || {
+                let mut bar = view()
+                    .flex_row()
+                    .items_center()
+                    .flex_wrap()
+                    .gap_3()
+                    .px_3()
+                    .py_2()
+                    .border_t_1()
+                    .border_color(move || theme().border)
+                    .bg(move || theme().muted)
+                    .test_id("palette-footer");
+                if mode != PaletteMode::NewPost {
+                    bar = bar.child(ui::key_hint(ui::literal_keys(&["↑", "↓"]), "Navigate"));
+                }
+                let enter_label = match mode {
+                    PaletteMode::Commands => "Run",
+                    PaletteMode::Files | PaletteMode::Headings | PaletteMode::Search => "Open",
+                    PaletteMode::Agents => "Start",
+                    PaletteMode::Ask => "Apply",
+                    PaletteMode::NewPost => "Create",
+                    PaletteMode::LinkPost => "Insert link",
+                    PaletteMode::Shortcodes => "Insert",
+                };
+                if let Some(keys) = ui::shortcut_keys("enter") {
+                    bar = bar.child(ui::key_hint(keys, enter_label));
+                }
+                if let Some(keys) = ui::shortcut_keys("escape") {
+                    bar = bar.child(ui::key_hint(keys, "Close"));
+                }
+                bar
+            });
             dialog().animation(ModalAnimation::Fade).on_cancel(move || close.close_palette()).child(
                 view().flex_1().items_center().px_4().pt(px(80.0)).child(
                     command()
@@ -1931,6 +2075,9 @@ pub fn shell() -> impl IntoElement {
                         .accessibility_label("Commands")
                         .auto_focus(true)
                         .test_id("palette")
+                        .render_item(palette_row)
+                        .empty(palette_empty)
+                        .footer(palette_footer)
                         .on_select(move |id: &SharedString| {
                             on_select.close_palette();
                             // Under the window, not the palette: tasks the
@@ -1945,6 +2092,7 @@ pub fn shell() -> impl IntoElement {
                         .border_1()
                         .border_color(move || theme().border)
                         .bg(move || theme().popover)
+                        .overflow_hidden()
                         .search_class("h-10 px-3 text-sm text-foreground")
                         .list_class("max-h-80 p-1")
                         .group_class("px-2 py-1 text-xs text-muted-foreground")
@@ -2203,14 +2351,16 @@ pub fn shell() -> impl IntoElement {
         let shown = ctx.sidebar;
         let tab = {
             let ctx = ctx.clone();
-            move |label: &'static str, what: Sidebar| {
-                let ctx = ctx.clone();
+            move |label: &'static str, what: Sidebar, cmd_id: &'static str| {
+                let run_ctx = ctx.clone();
+                let key = ctx.shortcut(cmd_id);
                 ui::tab_button(
                     label,
                     format!("sidebar-{}", what.name()),
                     move || shown.get() == Some(what),
-                    move || ctx.show_sidebar(what),
+                    move || run_ctx.show_sidebar(what),
                 )
+                .tooltip(ui::shortcut_tooltip(format!("Show {label}"), key, ctx.shortcut_hints))
             }
         };
         view()
@@ -2226,8 +2376,8 @@ pub fn shell() -> impl IntoElement {
                     .gap_1()
                     .border_b_1()
                     .border_color(move || theme().border)
-                    .child(tab("Files", Sidebar::Files))
-                    .child(tab("Outline", Sidebar::Outline))
+                    .child(tab("Files", Sidebar::Files, "view::ShowFiles"))
+                    .child(tab("Outline", Sidebar::Outline, "view::ShowOutline"))
                     .child(when(
                         {
                             let site = ctx.site;
@@ -2235,7 +2385,7 @@ pub fn shell() -> impl IntoElement {
                         },
                         {
                             let tab = tab.clone();
-                            move || tab("Posts", Sidebar::Posts)
+                            move || tab("Posts", Sidebar::Posts, "view::ShowPosts")
                         },
                     )),
             )
@@ -2298,8 +2448,8 @@ pub fn shell() -> impl IntoElement {
                         .items_center()
                         .gap_1()
                         .child(with)
-                        .child(find_button(&ctx, "Replace", "Replace current match", "find::ReplaceOne", no_matches))
-                        .child(find_button(&ctx, "All", "Replace all matches", "find::ReplaceAll", no_matches))
+                        .child(find_button(&ctx, "Replace", "Replace current match", "find::ReplaceOne", Some("enter".into()), no_matches))
+                        .child(find_button(&ctx, "All", "Replace all matches", "find::ReplaceAll", ctx.shortcut("find::ReplaceAll"), no_matches))
                 }
             };
             view()
@@ -2316,9 +2466,9 @@ pub fn shell() -> impl IntoElement {
                         .gap_1()
                         .child(query)
                         .child(text(status).test_id("find-status").text_xs().w(px(64.0)).text_center().text_color(move || theme().muted_foreground))
-                        .child(find_button(&ctx, "↑", "Previous match", "find::Previous", no_matches))
-                        .child(find_button(&ctx, "↓", "Next match", "find::Next", no_matches))
-                        .child(find_button(&ctx, "Close", "Close find bar", "find::Close", || false)),
+                        .child(find_button(&ctx, "↑", "Previous match", "find::Previous", ctx.shortcut("find::Previous"), no_matches))
+                        .child(find_button(&ctx, "↓", "Next match", "find::Next", ctx.shortcut("find::Next"), no_matches))
+                        .child(find_button(&ctx, "Close", "Close find bar", "find::Close", Some("escape".into()), || false)),
                 )
                 .child(when(find.replace, replace_row))
                 .into_element()
@@ -2400,6 +2550,9 @@ pub fn shell() -> impl IntoElement {
                         .min_size(px(240.0))
                         .visible(ctx.panel_shown)
                         .child(panel.view(
+                            ctx.shortcut_hints,
+                            ctx.shortcut("agent::NewTab"),
+                            ctx.shortcut("agent::CloseTab"),
                             move || on_new_agent_tab.open_palette(PaletteMode::Agents),
                             move || {
                                 on_agent_empty.panel_shown.set(false);
@@ -2445,4 +2598,5 @@ pub fn shell() -> impl IntoElement {
         .child(when(palette_open, palette))
         .child(when(compare_open, compare))
         .child(when(ctx.settings_open, preferences::settings_dialog(&ctx)))
+        .child(when(ctx.shortcuts_open, shortcuts::shortcuts_dialog(&ctx)))
 }

@@ -183,7 +183,14 @@ impl Panel {
         self.tabs.borrow().iter().find(|t| t.id == id).map(|t| t.session.clone())
     }
 
-    pub fn view(&self, on_new_tab: impl Fn() + Clone + 'static, on_empty: impl Fn() + Clone + 'static) -> impl IntoElement {
+    pub fn view(
+        &self,
+        shortcut_hints: Signal<bool>,
+        new_tab_key: Option<String>,
+        close_tab_key: Option<String>,
+        on_new_tab: impl Fn() + Clone + 'static,
+        on_empty: impl Fn() + Clone + 'static,
+    ) -> impl IntoElement {
         let active = self.active;
         // Keep open terminals' OSC 10/11/12 color replies synced with live
         // appearance changes.
@@ -202,9 +209,11 @@ impl Panel {
         let strip = {
             let panel = self.clone();
             let (on_new_tab, on_empty) = (on_new_tab.clone(), on_empty.clone());
+            let (new_tab_key, close_tab_key) = (new_tab_key.clone(), close_tab_key.clone());
             move || {
                 let panel = panel.clone();
                 let on_empty = on_empty.clone();
+                let close_tab_key = close_tab_key.clone();
                 let tab_bar = each(
                     panel.items,
                     |item: &Item| item.id,
@@ -220,6 +229,7 @@ impl Panel {
                         };
                         let shown = move || active.get() == Some(id);
                         let (select_panel, close_panel, on_empty) = (panel.clone(), panel.clone(), on_empty.clone());
+                        let close_key = close_tab_key.clone();
                         view()
                             .flex_row()
                             .items_center()
@@ -255,6 +265,7 @@ impl Panel {
                                 button()
                                     .test_id(&format!("agent-tab-close-{id}"))
                                     .accessibility_label(Some(SharedString::from("Close agent tab")))
+                                    .tooltip(ui::shortcut_tooltip("Close agent tab", close_key, shortcut_hints))
                                     .flex_row()
                                     .items_center()
                                     .justify_center()
@@ -279,13 +290,19 @@ impl Panel {
                     },
                 );
                 let new_tab = on_new_tab.clone();
+                let new_key = new_tab_key.clone();
                 view()
                     .flex_row()
                     .items_center()
                     .border_b_1()
                     .border_color(move || theme().border)
                     .child(view().flex_row().items_center().flex_1().min_w(px(0.0)).child(tab_bar))
-                    .child(view().px_1().child(ui::quiet_button("+", "agent-tab-new", "New agent tab", || false, move || new_tab())))
+                    .child(
+                        view().px_1().child(
+                            ui::quiet_button("+", "agent-tab-new", "New agent tab", || false, move || new_tab())
+                                .tooltip(ui::shortcut_tooltip("New agent tab", new_key, shortcut_hints)),
+                        ),
+                    )
             }
         };
         let items = self.items;

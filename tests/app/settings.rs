@@ -136,3 +136,72 @@ fn a_broken_settings_file_is_left_alone() {
     assert!(shows(&app, "Not saved: settings.json has a mistake"), "{:?}", app.screen().texts());
     assert_eq!(std::fs::read_to_string(config.join("settings.json")).unwrap(), "{ \"ai\": ");
 }
+
+#[test]
+fn shortcut_hints_setting_toggles_visual_hints_and_persists() {
+    let dir = TempDir::new("settings-hints");
+    let config = dir.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let note = dir.path().join("note.md");
+    std::fs::write(&note, TEXT).unwrap();
+    let args = startup::Args { file: Some(note.clone()), help: false, config_dir: Some(config.clone()) };
+    let mut app = start_headless(args, dir.path().join("data"), true);
+    app.wait_for("Ready").unwrap();
+
+    // Enabled by default: palette shows individual keycaps and navigation footer.
+    app.press_key("ctrl+shift+p").unwrap();
+    app.wait_for("Show All Commands").unwrap();
+    assert_eq!(app.screen().count("id:palette-footer"), Ok(1));
+    assert!(shows(&app, "Ctrl") && shows(&app, "Shift"), "{:?}", app.screen().texts());
+    app.press_key("escape").unwrap();
+    app.wait_for_gone("Show All Commands", Duration::from_secs(2)).unwrap();
+
+    // Hide shortcut hints in Settings and verify persistence in settings.json.
+    app.press_key("ctrl+,").unwrap();
+    app.wait_for("Shortcut hints").unwrap();
+    app.press("id:settings:shortcut-hints:hide").unwrap();
+    app.settle();
+    assert!(shows(&app, "Shortcut hints hidden"), "{:?}", app.screen().texts());
+    assert_eq!(settings_in(&config)["shortcut_hints"], false);
+
+    // AI tab omits the Ask AI keycap hint while hints are hidden.
+    app.press("id:settings:tab:ai").unwrap();
+    app.settle();
+    assert!(!shows(&app, "Ask AI"), "{:?}", app.screen().texts());
+    app.press_key("escape").unwrap();
+    app.wait_for_gone("Inline AI runner", Duration::from_secs(2)).unwrap();
+
+    // Command palette omits both the footer and per-row keycaps while hidden.
+    app.press_key("ctrl+shift+p").unwrap();
+    app.wait_for("Show All Commands").unwrap();
+    assert_eq!(app.screen().count("id:palette-footer"), Ok(0));
+    assert!(!app.screen().texts().iter().any(|t| *t == "Ctrl"), "{:?}", app.screen().texts());
+    app.press_key("escape").unwrap();
+    app.wait_for_gone("Show All Commands", Duration::from_secs(2)).unwrap();
+
+    // Re-enabling restores hints and removes the key from settings.json.
+    app.press_key("ctrl+,").unwrap();
+    app.wait_for("Shortcut hints").unwrap();
+    app.press("id:settings:shortcut-hints:show").unwrap();
+    app.settle();
+    assert!(shows(&app, "Shortcut hints shown"), "{:?}", app.screen().texts());
+    assert_eq!(settings_in(&config).get("shortcut_hints"), None);
+    app.press_key("escape").unwrap();
+    app.wait_for_gone("Shortcut hints", Duration::from_secs(2)).unwrap();
+
+    app.press_key("ctrl+shift+p").unwrap();
+    app.wait_for("Show All Commands").unwrap();
+    assert_eq!(app.screen().count("id:palette-footer"), Ok(1));
+    assert!(app.screen().texts().iter().any(|t| *t == "Ctrl"), "{:?}", app.screen().texts());
+    drop(app);
+
+    // Starting with `"shortcut_hints": false` loads hidden from the first frame.
+    std::fs::write(config.join("settings.json"), r#"{ "shortcut_hints": false }"#).unwrap();
+    let args = startup::Args { file: Some(note), help: false, config_dir: Some(config) };
+    let mut app = start_headless(args, dir.path().join("data2"), true);
+    app.wait_for("Ready").unwrap();
+    app.press_key("ctrl+shift+p").unwrap();
+    app.wait_for("Show All Commands").unwrap();
+    assert_eq!(app.screen().count("id:palette-footer"), Ok(0));
+    assert!(!app.screen().texts().iter().any(|t| *t == "Ctrl"), "{:?}", app.screen().texts());
+}
