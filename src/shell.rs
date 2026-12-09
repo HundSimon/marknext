@@ -226,6 +226,8 @@ impl Ctx {
             sidebar: self.sidebar.get_untracked().map(|s| s.name().to_owned()),
             column_width: Some(self.column_width.get_untracked().round() as u32)
                 .filter(|w| *w as f32 != ui::COLUMN_WIDTH),
+            agent_text_size: Some(self.panel.text_size.get_untracked().round() as u32)
+                .filter(|s| *s as f32 != ui::AGENT_TEXT_SIZE),
         };
         let json = session.to_json();
         if *self.remembered.borrow() != json {
@@ -237,6 +239,12 @@ impl Ctx {
     fn set_column_width(&self, width: f32) {
         self.column_width.set(width);
         self.say(format!("Text column: {width:.0} points wide"));
+        self.remember();
+    }
+
+    fn set_agent_text_size(&self, size: f32) {
+        self.panel.text_size.set(size);
+        self.say(format!("Agent panel text: {size:.0} points"));
         self.remember();
     }
 
@@ -1109,6 +1117,9 @@ impl Ctx {
             "view::WiderColumn" => self.set_column_width(ui::column_step(self.column_width.get_untracked(), 1.0)),
             "view::NarrowerColumn" => self.set_column_width(ui::column_step(self.column_width.get_untracked(), -1.0)),
             "view::ResetColumn" => self.set_column_width(ui::COLUMN_WIDTH),
+            "view::LargerAgentText" => self.set_agent_text_size(ui::agent_text_step(self.panel.text_size.get_untracked(), 1.0)),
+            "view::SmallerAgentText" => self.set_agent_text_size(ui::agent_text_step(self.panel.text_size.get_untracked(), -1.0)),
+            "view::ResetAgentText" => self.set_agent_text_size(ui::AGENT_TEXT_SIZE),
             "file::RevealSettings" => match settings::config_dir() {
                 Some(dir) => {
                     let _ = std::fs::create_dir_all(&dir);
@@ -1289,7 +1300,12 @@ pub fn shell() -> impl IntoElement {
     let (settings_value, settings_problem) = settings::load_settings();
     let (profiles, profile_problems) = profiles::load(settings_value.as_ref());
     let (ai_config, ai_problems) = actions::load(settings_value.as_ref());
-    let panel = Panel::new(profiles);
+    // Kept from the last run even when a file was asked for.
+    let agent_text_size = session_file
+        .as_deref()
+        .and_then(|f| Session::load(f).agent_text_size)
+        .map_or(ui::AGENT_TEXT_SIZE, |s| (s as f32).clamp(ui::AGENT_TEXT_MIN, ui::AGENT_TEXT_MAX));
+    let panel = Panel::new(profiles, agent_text_size);
     *panel.cwd.borrow_mut() = cwd;
     let mut recent = Recent::load(data_dir().map(|d| d.join("recent.json")));
     if let Some(path) = document.path() {

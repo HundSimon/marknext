@@ -47,6 +47,25 @@ pub fn window_title_bar(content: impl IntoElement) -> impl IntoElement {
         .child(content)
 }
 
+/// The agent panel's text size, in points, until it is changed; the
+/// smallest and largest it can be set to; and the step the Larger and
+/// Smaller commands take.
+pub const AGENT_TEXT_SIZE: f32 = 13.0;
+pub const AGENT_TEXT_MIN: f32 = 9.0;
+pub const AGENT_TEXT_MAX: f32 = 28.0;
+pub const AGENT_TEXT_STEP: f32 = 1.0;
+
+/// `size` moved by `steps` steps, kept between the smallest and largest.
+pub fn agent_text_step(size: f32, steps: f32) -> f32 {
+    (size + steps * AGENT_TEXT_STEP).clamp(AGENT_TEXT_MIN, AGENT_TEXT_MAX)
+}
+
+/// The height of a terminal row for text of `size` points: 18 at the
+/// default 13, as nsh has it, and in proportion.
+pub fn agent_line_height(size: f32) -> f32 {
+    (size * 18.0 / 13.0).round()
+}
+
 /// Sets the app's theme over nsh's default.
 pub fn install_theme() {
     match tokens_of(Some(THEME)) {

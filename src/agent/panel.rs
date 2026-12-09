@@ -45,6 +45,8 @@ pub struct Panel {
     owner: Owner,
     /// Where programs start: the document's folder.
     pub cwd: Rc<RefCell<Option<PathBuf>>>,
+    /// The terminals' text size, in points.
+    pub text_size: Signal<f32>,
 }
 
 fn rgb(color: nsh_core::color::Hsla) -> [u8; 3] {
@@ -65,7 +67,7 @@ fn palette() -> Palette {
 }
 
 impl Panel {
-    pub fn new(profiles: Vec<Profile>) -> Panel {
+    pub fn new(profiles: Vec<Profile>, text_size: f32) -> Panel {
         Panel {
             profiles: Rc::new(profiles),
             tabs: Rc::new(RefCell::new(Vec::new())),
@@ -74,6 +76,7 @@ impl Panel {
             next_id: Rc::new(Cell::new(1)),
             owner: Owner::current(),
             cwd: Rc::new(RefCell::new(None)),
+            text_size: signal(text_size),
         }
     }
 
@@ -214,7 +217,7 @@ impl Panel {
                     let id = item.get_untracked().id;
                     let shown = move || active.get() == Some(id);
                     let content = match panel.session(id) {
-                        Some(session) => session.view(palette(), format!("agent-terminal-{id}")).into_element(),
+                        Some(session) => session.view(palette(), panel.text_size, format!("agent-terminal-{id}")).into_element(),
                         None => view().into_element(),
                     };
                     view()
