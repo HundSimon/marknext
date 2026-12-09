@@ -69,24 +69,53 @@ fn hugo(tag: &str) -> Site {
 #[test]
 fn a_hugo_post_shows_its_fields_and_words() {
     let mut site = hugo("blog-fields");
-    // The site's tags the post lacks are offered once its posts are read.
-    assert!(site.until(|a| shows(a, "go 1")), "{:?}", site.texts());
-    assert!(shows(&site.app, "Draft: on"), "{:?}", site.texts());
+    // Collapsed header shows the hero title, Draft pill, short date, inline #tag, and Details toggle.
+    assert!(shows(&site.app, "Draft"), "{:?}", site.texts());
+    assert!(shows(&site.app, "2026-01-02 10:00"), "{:?}", site.texts());
+    assert!(shows(&site.app, "#rust"), "{:?}", site.texts());
+    assert!(shows(&site.app, "Details"), "{:?}", site.texts());
+    assert_eq!(site.app.screen().count("id:post-details"), Ok(0));
     assert!(shows(&site.app, "3 words · 1 min read"), "{:?}", site.texts());
+    // Compact collapsed header stays concise above the document body.
+    let header = site.app.screen().layout("id:post-fields").unwrap().expect("post-fields lays out");
+    assert!(header.bounds.size.height.0 <= 120.0, "collapsed header too tall: {header:?}");
+
     // The fields stand in the front matter's place: its text does not show,
-    // and there is no header over them.
+    // and there is no panel header over them.
     let texts = site.texts();
     assert!(!texts.iter().any(|t| t.contains("title: Hello")), "{texts:?}");
     for gone in ["Hugo post", "Publish", "Hide fields"] {
         assert!(!shows(&site.app, gone), "{gone}: {texts:?}");
     }
 
+    // Hero title edits directly without opening Details.
     site.app.type_text("id:post-title", " again").unwrap();
     site.app.fast_forward(Duration::from_millis(1100)).unwrap();
     assert!(site.read("content/posts/hello.md").starts_with("---\ntitle: Hello again\n"), "{}", site.read("content/posts/hello.md"));
 
+    // Clicking the inline #tags preview opens Details, where site tag suggestions appear.
+    site.app.press("id:post-meta-tags").unwrap();
+    site.app.settle();
+    assert_eq!(site.app.screen().count("id:post-details"), Ok(1));
+    assert!(shows(&site.app, "Less"), "{:?}", site.texts());
+    assert!(site.until(|a| a.screen().count("id:tags-go") == Ok(1)), "{:?}", site.texts());
+
     site.app.press("id:tags-go").unwrap();
+    site.app.settle();
+    // Adding a tag live-updates the inline #tags strip above.
+    assert!(shows(&site.app, "#go"), "{:?}", site.texts());
+
+    // Toggling the Draft pill flips to Published in place without closing Details.
     site.app.press("id:post-draft").unwrap();
+    site.app.settle();
+    assert!(shows(&site.app, "Published"), "{:?}", site.texts());
+    assert_eq!(site.app.screen().count("id:post-details"), Ok(1));
+
+    // Clicking Now updates the date without closing Details.
+    site.app.press("id:post-date-now").unwrap();
+    site.app.settle();
+    assert_eq!(site.app.screen().count("id:post-details"), Ok(1));
+
     site.app.fast_forward(Duration::from_millis(1100)).unwrap();
     let text = site.read("content/posts/hello.md");
     assert!(text.contains("draft: false\ntags:\n  - rust\n  - go\n---\n\nFirst words here.\n"), "{text}");
@@ -95,10 +124,12 @@ fn a_hugo_post_shows_its_fields_and_words() {
 #[test]
 fn tab_puts_in_the_tag_being_typed() {
     let mut site = hugo("blog-tab");
-    assert!(site.until(|a| shows(a, "go 1")), "{:?}", site.texts());
+    site.app.press("id:post-details-toggle").unwrap();
+    site.app.settle();
+    assert!(site.until(|a| a.screen().count("id:tags-go") == Ok(1)), "{:?}", site.texts());
     site.app.type_text("id:post-tags", ", g").unwrap();
     site.app.settle();
-    // The one Tab takes is marked.
+    // The one Tab takes is marked with a keycap.
     assert!(shows(&site.app, "Tab"), "{:?}", site.texts());
     site.app.press_key("tab").unwrap();
     site.app.settle();
@@ -126,7 +157,7 @@ fn the_caret_stays_out_of_the_front_matter() {
     site.app.settle();
     let text = site.read("content/posts/hello.md");
     assert!(text.ends_with("tags:\n  - rust\n---\n\nBAFirst words here.\n"), "{text}");
-    assert!(shows(&site.app, "Draft: on"), "{:?}", site.texts());
+    assert!(shows(&site.app, "Draft"), "{:?}", site.texts());
 }
 
 #[test]
@@ -136,13 +167,15 @@ fn the_front_matter_is_edited_as_text_from_the_palette() {
     site.command("Edit Front Matter as Text");
     // Its text shows in place of the fields, the caret on its first key.
     assert!(site.until(|a| a.screen().texts().iter().any(|t| t.contains("title: Hello"))), "{:?}", site.texts());
-    assert!(!shows(&site.app, "Draft: on"), "{:?}", site.texts());
+    assert!(!shows(&site.app, "Details"), "{:?}", site.texts());
     site.app.type_text("label:Document", "slug: s\nsub").unwrap();
     // Leaving it shows the fields again, made from what was typed: a key
-    // they have no field of their own for gets a row.
+    // they have no field of their own for gets a row inside Details.
     site.app.press_key("ctrl+end").unwrap();
     site.app.settle();
-    assert!(site.until(|a| shows(a, "Draft: on")), "{:?}", site.texts());
+    assert!(site.until(|a| shows(a, "Draft")), "{:?}", site.texts());
+    site.app.press("id:post-details-toggle").unwrap();
+    site.app.settle();
     assert!(shows(&site.app, "subtitle"), "{:?}", site.texts());
     site.app.press_key("ctrl+s").unwrap();
     site.app.settle();
@@ -160,9 +193,12 @@ fn a_post_of_front_matter_alone_gets_fields_and_a_line_to_write_on() {
         ],
         "content/posts/new.md",
     );
-    assert!(site.until(|a| shows(a, "Draft: on")), "{:?}", site.texts());
-    // Keys the form has no field of its own for get rows of their own.
-    for row in ["weight", "toc", "params.layout", "More is in the text: Edit Front Matter as Text in the palette shows it"] {
+    assert!(site.until(|a| shows(a, "Draft")), "{:?}", site.texts());
+    assert!(shows(&site.app, "# Add tags"), "{:?}", site.texts());
+    site.app.press("id:post-details-toggle").unwrap();
+    site.app.settle();
+    // Keys the form has no field of its own for get rows of their own inside Details.
+    for row in ["weight", "toc", "params.layout", "More is in the text: Edit Front Matter as Text in the palette shows it", "Edit as text"] {
         assert!(shows(&site.app, row), "{row}: {:?}", site.texts());
     }
     site.app.type_text("id:post-weight", "5").unwrap();
@@ -198,7 +234,6 @@ fn new_posts_are_made_from_the_palette_and_listed() {
 #[test]
 fn double_brackets_link_another_post() {
     let mut site = hugo("blog-link");
-    assert!(site.until(|a| shows(a, "go 1")), "{:?}", site.texts());
     site.app.type_text("label:Document", "").unwrap();
     site.app.press_key("ctrl+end").unwrap();
     site.app.type_text("label:Document", " See [[").unwrap();
@@ -290,13 +325,22 @@ fn opening_another_post_reloads_front_matter_fields() {
         ],
         "content/posts/first.md",
     );
-    assert!(shows(&site.app, "Draft: on"), "{:?}", site.texts());
+    assert!(shows(&site.app, "Draft"), "{:?}", site.texts());
+    site.app.press("id:post-details-toggle").unwrap();
+    site.app.settle();
+    assert_eq!(site.app.screen().count("id:post-details"), Ok(1));
 
     let second = site.root.join("content/posts/second.md");
     site.app.on_pick_paths(vec![second]).unwrap();
     site.command("Open File");
     assert!(site.until(|a| shows(a, "second.md")), "{:?}", site.texts());
-    assert!(shows(&site.app, "Draft: off"), "expected Draft: off in fields: {:?}", site.texts());
+    // Opening another post resets Details back to collapsed and reloads its status.
+    assert_eq!(site.app.screen().count("id:post-details"), Ok(0));
+    assert!(shows(&site.app, "Published"), "expected Published in strip: {:?}", site.texts());
+    assert!(shows(&site.app, "#go"), "expected #go in strip: {:?}", site.texts());
+
+    site.app.press("id:post-details-toggle").unwrap();
+    site.app.settle();
 
     // Appending to each field verifies the inputs loaded second.md's values
     // rather than retaining first.md's stale Input state.
@@ -314,4 +358,14 @@ fn opening_another_post_reloads_front_matter_fields() {
     assert!(text.contains("tags: [go, zig]\n"), "stale tags: {text}");
     assert!(text.contains("categories: [ops, web]\n"), "stale categories: {text}");
     assert!(text.contains("description: Second desc!\n"), "stale description: {text}");
+}
+
+#[test]
+fn edit_as_text_button_in_details_enters_raw_front_matter() {
+    let mut site = hugo("blog-edit-raw-btn");
+    site.app.press("id:post-meta-date").unwrap();
+    site.app.settle();
+    assert_eq!(site.app.screen().count("id:post-details"), Ok(1));
+    site.app.press("id:post-edit-raw").unwrap();
+    assert!(site.until(|a| a.screen().texts().iter().any(|t| t.contains("title: Hello"))), "{:?}", site.texts());
 }

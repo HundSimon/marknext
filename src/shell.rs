@@ -237,6 +237,8 @@ struct Ctx {
     shortcodes: Rc<RefCell<Vec<crate::blog::shortcodes::Shortcode>>>,
     /// Changed to make the fields again from the document.
     fm_mount: Signal<u64>,
+    /// Whether the front matter's expandable Details drawer is open.
+    fm_details_open: Signal<bool>,
     /// Last front matter AST node observed, for O(1) pointer-equality skips.
     fm_node: Rc<RefCell<Option<nsh_base::rich_editor::model::Node>>>,
     /// The front matter the fields last showed or wrote.
@@ -951,6 +953,7 @@ impl Ctx {
                 if !inside {
                     self.set_workspace(workspace::root_for(&path));
                 }
+                self.fm_details_open.set(false);
                 self.select_in_tree();
                 self.recent.borrow_mut().add(&path);
                 self.say(format!("Opened {}", path.display()));
@@ -985,6 +988,7 @@ impl Ctx {
             return;
         }
         self.source_mode.set(false);
+        self.fm_details_open.set(false);
         if let Err(e) = self.document.replace(None, "") {
             self.say(e);
         }
@@ -1571,6 +1575,7 @@ pub fn shell() -> impl IntoElement {
         posts_ref: component_ref::<nsh_base::Tree>(),
         shortcodes: Rc::new(RefCell::new(Vec::new())),
         fm_mount: signal(0),
+        fm_details_open: signal(false),
         fm_node: Rc::new(RefCell::new(None)),
         fm_seen: Rc::new(RefCell::new(String::new())),
         words: signal(String::new()),

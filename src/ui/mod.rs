@@ -215,37 +215,6 @@ pub fn quiet_button(
         .child(text(label).text_xs().text_color(move || theme().muted_foreground))
 }
 
-/// A toggleable bordered pill/choice button (Settings radio choices, Draft toggle).
-pub fn toggle_button(
-    label: impl Into<SharedString>,
-    id: impl AsRef<str>,
-    role: Option<AccessibilityRole>,
-    active: impl Fn() -> bool + Clone + 'static,
-    on_press: impl Fn() + 'static,
-) -> impl IntoElement {
-    let label: SharedString = label.into();
-    let (selected, fill, edge) = (active.clone(), active.clone(), active);
-    button()
-        .on_press(on_press)
-        .selected(move || selected())
-        .role(role)
-        .test_id(id.as_ref())
-        .accessibility_label(Some(label.clone()))
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .h(px(28.0))
-        .px_3()
-        .rounded(move || theme().radius)
-        .bg(move || if fill() { theme().accent } else { theme().background })
-        .border_1()
-        .border_color(move || if edge() { theme().ring } else { theme().border })
-        .hover(|s| s.bg(theme().accent))
-        .active(|s| s.opacity(0.78))
-        .focus_visible(|s| s.border_color(theme().ring))
-        .child(text(label).text_xs().text_color(move || theme().foreground))
-}
-
 /// A quiet tab button with a bottom primary indicator while active.
 pub fn tab_button(
     label: impl Into<SharedString>,

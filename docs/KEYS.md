@@ -99,15 +99,7 @@ looking up from the file (or the open folder) for the generator's config file, s
 `config.toml` with `base_url`, or `astro.config.mjs`. A file outside any site gets none of this, except the fields
 when it has front matter.
 
-**The post's fields.** A post's front matter shows at the top of the page as fields: title, date, draft state, slug,
-tags, categories and description, using the keys its generator reads (Astro's `pubDate`, Zola's `[taxonomies]`).
-Other keys get rows of their own, and a value no field can write, such as a nested list, shows as plain text. Typing
-in a field changes that one line of the front matter, so comments, key order and quoting style elsewhere stay as they
-were. YAML (`---`) and TOML (`+++`) both work. Under the tags and categories, the site's other terms show with how
-often they are used. A press adds one, and Tab puts in the first match for the term being typed. "Now" sets the date
-to the current time, written the way the date already was. The caret stays out of the front matter: Ctrl+Home, Up and
-Backspace stop at the first line after it. **Edit Front Matter as Text** in the palette shows its source to edit by
-hand, and the fields come back once the caret leaves it.
+**The post's header & details.** A post's front matter shows at the top of the page as a borderless title and compact metadata strip — draft/published status pill, short date, inline `#tags`, and a **Details** toggle. Expanding **Details** (or clicking the date or tags in the strip) reveals the full borderless fields: date (with one-click "Now", keeping its existing format), slug, tags and categories (with site-wide counts and Tab completion), description, and rows for any other keys, using the keys the generator reads (Astro's `pubDate`, Zola's `[taxonomies]`). A value no field can write, such as a nested list, shows as plain monospace text. Typing in a field changes that one line of the front matter, so comments, key order and quoting style elsewhere stay as they were. YAML (`---`) and TOML (`+++`) both work. The caret stays out of the front matter: Ctrl+Home, Up and Backspace stop at the first line after it. **Edit as text** (inside Details) or **Edit Front Matter as Text** in the palette shows its source to edit by hand, and the header comes back once the caret leaves it.
 
 **New Post** (mod+alt+n) asks for a title and makes the file. Hugo and Zola posts go in the section of the open post,
 or in `content/posts` (or `content/blog`), and can be a folder with `index.md`, so images sit beside the text. Hexo

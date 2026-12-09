@@ -5,14 +5,17 @@
 //! site with front matter still gets the fields.
 
 use std::{
+    cell::Cell,
     collections::HashMap,
     path::{Path, PathBuf},
     rc::Rc,
+    time::Duration,
 };
 
 use nsh_base::{CommandItem, TreeApi, TreeEntry, TreeItem, button, input, rich_editor::view::NodeViewCx, theme, tree};
 use nsh_core::{
-    element::{KeyOptions, KeyScope},
+    color::{Hsla, rgba},
+    element::{AdaptiveColor, KeyOptions, KeyScope},
     keymap::{OverFocused, When},
     prelude::*,
 };
@@ -458,11 +461,53 @@ impl Ctx {
     }
 }
 
-/// The width of the fields' labels.
-const LABEL_WIDTH: f32 = 78.0;
+/// The width of the fields' labels inside the expanded Details drawer.
+const LABEL_WIDTH: f32 = 76.0;
 
-/// A one-line field of the form.
-fn field() -> nsh_base::Input {
+/// Maximum number of `#tag` pills shown inline in the collapsed meta strip.
+const MAX_STRIP_TAGS: usize = 5;
+
+fn clear_color() -> AdaptiveColor {
+    let clear = Hsla::from(rgba(0));
+    AdaptiveColor { light: clear, dark: clear }
+}
+
+fn adaptive_rgba(light: u32, dark: u32) -> AdaptiveColor {
+    AdaptiveColor { light: Hsla::from(rgba(light)), dark: Hsla::from(rgba(dark)) }
+}
+
+/// Warm amber status dot for draft posts (tuned for light & dark surfaces).
+fn draft_dot() -> AdaptiveColor {
+    adaptive_rgba(0xd97706ff, 0xf59e0bff)
+}
+
+/// Calm sage status dot for published posts.
+fn published_dot() -> AdaptiveColor {
+    adaptive_rgba(0x16a34acc, 0x4ade80bb)
+}
+
+/// Muted neutral dot for inactive boolean keys.
+fn inactive_bool_dot() -> AdaptiveColor {
+    adaptive_rgba(0x78716c55, 0xa8a29e55)
+}
+
+/// Shortens an ISO/RFC3339 or spaced timestamp (`2026-12-09T15:48:53+08:00`)
+/// to a compact form (`2026-12-09 15:48`) for the collapsed meta strip.
+fn short_date(raw: &str) -> String {
+    let s = raw.trim().trim_matches(['"', '\'']);
+    if s.is_empty() {
+        return String::new();
+    }
+    match time::style_of(s) {
+        Some(time::Style::Rfc3339) if s.len() >= 16 => format!("{} {}", &s[..10], &s[11..16]),
+        Some(time::Style::Spaced | time::Style::SpacedOffset) if s.len() >= 16 => s[..16].to_owned(),
+        Some(time::Style::Day) if s.len() >= 10 => s[..10].to_owned(),
+        _ => s.to_owned(),
+    }
+}
+
+/// A compact bordered search input for the sidebar Posts filter.
+fn filter_field() -> nsh_base::Input {
     input()
         .submit_behavior(SubmitBehavior::Submit)
         .flex_1()
@@ -476,9 +521,103 @@ fn field() -> nsh_base::Input {
         .bg(move || theme().background)
 }
 
-/// A small button of the form.
-fn small_button(label: impl Into<SharedString>, id: &str, on_press: impl Fn() + 'static) -> impl IntoElement {
-    ui::push_button(label, id, false, || false, on_press)
+/// Borderless hero title input at the top of the page.
+fn title_field() -> nsh_base::Input {
+    input()
+        .submit_behavior(SubmitBehavior::Submit)
+        .w_full()
+        .min_w(px(0.0))
+        .h(px(44.0))
+        .px_0()
+        .text_size(Points(26.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .border_color(clear_color())
+        .bg(clear_color())
+}
+
+/// A quiet borderless inline field inside the expanded Details drawer.
+/// Transparent at rest; gains a subtle surface tint on hover/focus.
+fn inline_field(focused: Signal<bool>, mono: bool) -> nsh_base::Input {
+    let mut field = input()
+        .submit_behavior(SubmitBehavior::Submit)
+        .flex_1()
+        .min_w(px(0.0))
+        .h(px(28.0))
+        .px_2()
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(move || if focused.get() { theme().border } else { clear_color() })
+        .bg(move || if focused.get() { theme().muted } else { clear_color() })
+        .hover(|s| s.bg(theme().muted))
+        .on_focus(move || focused.set(true))
+        .on_blur(move || focused.set(false));
+    if mono {
+        field = field.text_xs().app_class("font-mono");
+    } else {
+        field = field.text_size(Points(13.0));
+    }
+    field
+}
+
+/// Which detail input to focus immediately after the Details drawer expands.
+#[derive(Clone, Copy)]
+enum PendingFocus {
+    Date,
+    Tags,
+}
+
+/// A calm pill button with a 6px status dot (used for Draft/Published and
+/// custom boolean front matter keys).
+fn status_pill(
+    id: impl AsRef<str>,
+    a11y: impl Into<SharedString>,
+    active: impl Fn() -> bool + Clone + 'static,
+    labels: (&'static str, &'static str),
+    dots: (fn() -> AdaptiveColor, fn() -> AdaptiveColor),
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let (active_label, inactive_label) = labels;
+    let (active_dot, inactive_dot) = dots;
+    let (selected, fill, dot_on, text_on, weight_on, label_on) = (
+        active.clone(),
+        active.clone(),
+        active.clone(),
+        active.clone(),
+        active.clone(),
+        active,
+    );
+    button()
+        .on_press(on_press)
+        .selected(selected)
+        .test_id(id.as_ref())
+        .accessibility_label(Some(a11y.into()))
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .flex_shrink_0()
+        .h(px(24.0))
+        .px(px(9.0))
+        .rounded(px(12.0))
+        .border_1()
+        .border_color(move || theme().border)
+        .bg(move || if fill() { theme().muted } else { clear_color() })
+        .hover(|s| s.bg(theme().accent))
+        .active(|s| s.opacity(0.78))
+        .focus_visible(|s| s.border_color(theme().ring))
+        .child(
+            view()
+                .w(px(6.0))
+                .h(px(6.0))
+                .flex_shrink_0()
+                .rounded(px(3.0))
+                .bg(move || if dot_on() { active_dot() } else { inactive_dot() }),
+        )
+        .child(
+            text(move || if label_on() { active_label } else { inactive_label })
+                .text_xs()
+                .app_class(move || SharedString::from(if weight_on() { "font-medium" } else { "font-normal" }))
+                .text_color(move || if text_on() { theme().foreground } else { theme().muted_foreground }),
+        )
 }
 
 fn row() -> View {
@@ -526,13 +665,22 @@ fn written(writes: Writes, value: &str) -> Option<Field> {
     }
 }
 
-/// A row with a text field for `key`.
-fn text_row(ctx: &Ctx, name: impl Into<SharedString>, key: impl Into<String>, value: String, placeholder: impl Into<String>, writes: Writes) -> View {
+/// A row with a quiet borderless text field for `key`.
+fn text_row(
+    ctx: &Ctx,
+    name: impl Into<SharedString>,
+    key: impl Into<String>,
+    value: String,
+    placeholder: impl Into<String>,
+    writes: Writes,
+    mono: bool,
+) -> View {
     let (ctx, key) = (ctx.clone(), key.into());
+    let focused = signal(false);
     let field_ref = element_ref();
     let id = format!("post-{key}");
     row().child(label(name, Some(field_ref))).child(
-        field()
+        inline_field(focused, mono)
             .default_value(value)
             .placeholder(placeholder.into())
             .element_ref(&field_ref)
@@ -544,12 +692,15 @@ fn text_row(ctx: &Ctx, name: impl Into<SharedString>, key: impl Into<String>, va
 /// A row for a list of terms (`key`), with the site's other terms (`known`
 /// of its posts) offered under it. Tab puts in the first one while a term
 /// is being typed.
-fn list_row(ctx: &Ctx, name: &'static str, key: &'static str, value: Vec<String>, known: fn(&[Post]) -> Vec<(String, usize)>) -> View {
-    // The field's text, which the form controls so completion can set it
-    // whole (the caret then at its end).
-    let typed = signal(value.join(", "));
+fn list_row(
+    ctx: &Ctx,
+    name: &'static str,
+    key: &'static str,
+    typed: Signal<String>,
+    field_ref: ElementRef,
+    known: fn(&[Post]) -> Vec<(String, usize)>,
+) -> View {
     let focused = signal(false);
-    let field_ref = element_ref();
     let posts = ctx.posts;
     // Aggregated once per post scan rather than twice per keystroke.
     let known_terms = computed(move || posts.with(|list| known(list)));
@@ -574,19 +725,17 @@ fn list_row(ctx: &Ctx, name: &'static str, key: &'static str, value: Vec<String>
         }
     };
     let on_change = ctx.clone();
-    let input = field()
+    let input = inline_field(focused, false)
         .value(move || typed.get())
         .placeholder("Comma between them")
         .element_ref(&field_ref)
         .test_id(&format!("post-{key}"))
-        .on_focus(move || focused.set(true))
-        .on_blur(move || focused.set(false))
         .on_change(move |v: &str| {
             typed.set(v.to_owned());
             on_change.set_field(key, Some(Field::List(terms(v))));
         });
     // The terms the post lacks, the most used first, narrowed by the one
-    // being typed; the one Tab takes is marked.
+    // being typed; the one Tab takes is marked with a keycap.
     let chips = {
         let put = put.clone();
         move || {
@@ -595,33 +744,33 @@ fn list_row(ctx: &Ctx, name: &'static str, key: &'static str, value: Vec<String>
             if list.is_empty() {
                 return view().into_element();
             }
-            let mut chips = row().flex_wrap().pl(px(LABEL_WIDTH + 8.0));
+            let mut chips = view().flex_row().items_center().flex_wrap().gap(px(6.0)).pl(px(LABEL_WIDTH + 8.0)).pt(px(2.0));
             for (i, (term, count)) in list.into_iter().take(8).enumerate() {
                 let next = known_terms.with_untracked(|known| posts::complete(known, &typed_now, &term));
                 let tab = completing && i == 0;
                 let mut chip = button()
                     .flex_row()
                     .items_center()
-                    .gap_1()
+                    .gap(px(5.0))
                     .px_2()
                     .h(px(22.0))
-                    .rounded(move || theme().radius)
-                    .bg(move || theme().muted)
+                    .rounded(px(6.0))
+                    .border_1()
+                    .border_color(move || if tab { theme().primary } else { theme().border })
+                    .bg(move || if tab { theme().accent } else { clear_color() })
                     .hover(|s| s.bg(theme().accent))
                     .active(|s| s.opacity(0.75))
                     .focus_visible(|s| s.border_color(theme().ring))
                     .test_id(&format!("{key}-{term}"))
-                    .accessibility_label(Some(SharedString::from(format!("Add {term}"))))
+                    .accessibility_label(Some(SharedString::from(format!("Add {term} ({count})"))))
                     .on_press({
                         let put = put.clone();
                         move || put(next.clone())
                     })
-                    .child(text(format!("{term} {count}")).text_xs());
+                    .child(text(term).text_xs().text_color(move || theme().foreground))
+                    .child(text(count.to_string()).text_xs().text_color(move || theme().muted_foreground).opacity(0.7));
                 if tab {
-                    chip = chip
-                        .border_1()
-                        .border_color(move || theme().primary)
-                        .child(text("Tab").text_xs().text_color(move || theme().muted_foreground));
+                    chip = chip.child(ui::kbd("Tab"));
                 }
                 chips = chips.child(chip);
             }
@@ -657,20 +806,34 @@ fn other_row(ctx: &Ctx, fm: &FrontMatter, key: String) -> Option<View> {
     let value = fm.get(&key)?;
     if !fm.editable(&key) {
         let shown = value.text();
-        return Some(row().child(label(key, None)).child(text(shown).text_xs().truncate().flex_1().text_color(move || theme().muted_foreground)));
+        return Some(
+            row()
+                .child(label(key, None))
+                .child(text(shown).text_xs().app_class("font-mono").truncate().flex_1().px_2().text_color(move || theme().muted_foreground)),
+        );
     }
     Some(match value {
-        Field::Bool(on) => {
+        Field::Bool(initial) => {
             let (ctx, id, name) = (ctx.clone(), format!("post-{key}"), key.clone());
-            row().child(label(name, None)).child(ui::toggle_button(on.to_string(), &id, None, move || on, move || {
-                ctx.set_field(&key, Some(Field::Bool(!on)));
-                ctx.fm_mount.update(|n| *n += 1);
-            }))
+            let a11y = format!("Toggle {name}");
+            let on = signal(initial);
+            row().child(label(name, None)).child(status_pill(
+                &id,
+                a11y,
+                move || on.get(),
+                ("true", "false"),
+                (|| theme().primary, inactive_bool_dot),
+                move || {
+                    let next = !on.get_untracked();
+                    on.set(next);
+                    ctx.set_field(&key, Some(Field::Bool(next)));
+                },
+            ))
         }
-        Field::List(items) => text_row(ctx, key.clone(), key, items.join(", "), "Comma between them", Writes::List),
-        Field::Date(date) => text_row(ctx, key.clone(), key, date, "", Writes::Date),
-        Field::Number(number) => text_row(ctx, key.clone(), key, number, "", Writes::Number),
-        Field::Text(value) => text_row(ctx, key.clone(), key, value, "", Writes::Text),
+        Field::List(items) => text_row(ctx, key.clone(), key, items.join(", "), "Comma between them", Writes::List, false),
+        Field::Date(date) => text_row(ctx, key.clone(), key, date, "", Writes::Date, true),
+        Field::Number(number) => text_row(ctx, key.clone(), key, number, "", Writes::Number, true),
+        Field::Text(value) => text_row(ctx, key.clone(), key, value, "", Writes::Text, false),
     })
 }
 
@@ -680,7 +843,7 @@ pub(super) fn front_matter_form(ctx: &Ctx) -> front::Form {
     let ctx = ctx.clone();
     Rc::new(move |_: &NodeViewCx| {
         let ctx = ctx.clone();
-        let generation = std::cell::Cell::new(0u64);
+        let generation = Cell::new(0u64);
         view()
             .child(dynamic(move || {
                 ctx.fm_mount.get();
@@ -693,52 +856,337 @@ pub(super) fn front_matter_form(ctx: &Ctx) -> front::Form {
     })
 }
 
-/// The post's fields: title, date and draft, slug, tags, categories and
-/// description in the keys its generator reads, then its other keys.
+/// The post's minimal page header: a borderless hero title, a single-line
+/// metadata strip (draft pill, short date, inline `#tags`, and `Details ▾`),
+/// and an expandable Details drawer for full metadata and extra keys.
 fn fields(ctx: &Ctx, site: Option<&Site>, generation: u64) -> AnyElement {
     let fm = ctx.document.front_matter();
     let keys = ctx.keys();
     let get = |key: &str| fm.as_ref().and_then(|f| f.get(key));
     let path = ctx.document.path().and_then(|p| std::path::absolute(p).ok());
-    let draft = match (site, &path) {
+    let initial_draft = match (site, &path) {
         (Some(site), Some(path)) => site.is_draft(path, fm.as_ref()),
         _ => keys.draft.and_then(get).is_some_and(|v| v.truthy()),
     };
 
-    let date_row = {
-        let date_key = keys.date;
-        let value = get(date_key).map(|v| v.text()).unwrap_or_default();
-        let style = time::style_of(&value).unwrap_or(site.map_or(time::Style::Day, |s| s.kind.date_style()));
-        let now = ctx.clone();
-        let mut date_row = text_row(ctx, "Date", date_key, value, time::format(&time::now(), style), Writes::Date).child(small_button("Now", "post-date-now", move || {
-            now.set_field(date_key, Some(Field::Date(time::format(&time::now(), style))));
-            now.fm_mount.update(|n| *n += 1);
-        }));
-        match keys.draft {
-            Some(draft_key) => {
-                let toggle = ctx.clone();
-                date_row = date_row.child(ui::toggle_button(
-                    if draft { "Draft: on" } else { "Draft: off" },
-                    "post-draft",
-                    None,
-                    move || draft,
-                    move || {
-                        toggle.set_field(draft_key, Some(Field::Bool(!draft)));
-                        toggle.fm_mount.update(|n| *n += 1);
-                    },
-                ));
-            }
-            None if draft => date_row = date_row.child(text("In the drafts folder").text_xs().text_color(move || theme().muted_foreground)),
-            None => {}
-        }
-        date_row
-    };
-
     let text_of = |key: &str| get(key).map(|v| v.text()).unwrap_or_default();
     let list_of = |key: &str| get(key).map(|v| v.list()).unwrap_or_default();
-    let mut form = view()
+
+    let draft_state = signal(initial_draft);
+    let date_text = signal(text_of(keys.date));
+    let tags_text = signal(list_of(keys.tags).join(", "));
+    let details_open = ctx.fm_details_open;
+    let pending_focus = Rc::new(Cell::new(None::<PendingFocus>));
+    let date_ref = element_ref();
+    let tags_ref = element_ref();
+    let date_style_default = site.map_or(time::Style::Day, |s| s.kind.date_style());
+
+    // 1. Hero borderless title.
+    let title_input = {
+        let (on_change_ctx, on_submit_ctx) = (ctx.clone(), ctx.clone());
+        let title_key = keys.title;
+        title_field()
+            .default_value(text_of(title_key))
+            .placeholder("Untitled")
+            .test_id("post-title")
+            .on_change(move |v: &str| on_change_ctx.set_field(title_key, written(Writes::Text, v)))
+            .on_submit(move |_: &str| on_submit_ctx.focus_document())
+    };
+
+    // 2. Single-line compact metadata strip.
+    let mut strip = view().flex_row().flex_wrap().items_center().gap(px(8.0));
+
+    match keys.draft {
+        Some(draft_key) => {
+            let toggle = ctx.clone();
+            strip = strip.child(status_pill(
+                "post-draft",
+                "Toggle draft status",
+                move || draft_state.get(),
+                ("Draft", "Published"),
+                (draft_dot, published_dot),
+                move || {
+                    let next = !draft_state.get_untracked();
+                    draft_state.set(next);
+                    toggle.set_field(draft_key, Some(Field::Bool(next)));
+                },
+            ));
+        }
+        None if initial_draft => {
+            strip = strip.child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .flex_shrink_0()
+                    .h(px(24.0))
+                    .px(px(9.0))
+                    .rounded(px(12.0))
+                    .border_1()
+                    .border_color(move || theme().border)
+                    .bg(move || theme().muted)
+                    .child(view().w(px(6.0)).h(px(6.0)).flex_shrink_0().rounded(px(3.0)).bg(draft_dot))
+                    .child(text("In the drafts folder").text_xs().text_color(move || theme().muted_foreground)),
+            );
+        }
+        None => {}
+    }
+
+    // Compact short date trigger -> opens Details and focuses the Date field.
+    {
+        let pending = pending_focus.clone();
+        strip = strip.child(
+            button()
+                .on_press(move || {
+                    if details_open.get_untracked() {
+                        date_ref.focus();
+                    } else {
+                        pending.set(Some(PendingFocus::Date));
+                        details_open.set(true);
+                    }
+                })
+                .test_id("post-meta-date")
+                .accessibility_label(Some(SharedString::from("Edit date")))
+                .flex_row()
+                .items_center()
+                .flex_shrink_0()
+                .h(px(24.0))
+                .px(px(6.0))
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(clear_color())
+                .hover(|s| s.bg(theme().accent))
+                .active(|s| s.opacity(0.75))
+                .focus_visible(|s| s.border_color(theme().ring))
+                .child(
+                    text(move || {
+                        let short = short_date(&date_text.get());
+                        if short.is_empty() { "Set date".to_owned() } else { short }
+                    })
+                    .text_xs()
+                    .app_class("font-mono")
+                    .text_color(move || theme().muted_foreground),
+                ),
+        );
+    }
+
+    // Compact inline `#tags` preview (or `# Add tags` when empty) -> opens Details & focuses Tags.
+    {
+        let pending = pending_focus.clone();
+        let tags_preview = move || {
+            let items = terms(&tags_text.get());
+            let open_tags = {
+                let pending = pending.clone();
+                move || {
+                    if details_open.get_untracked() {
+                        tags_ref.focus();
+                    } else {
+                        pending.set(Some(PendingFocus::Tags));
+                        details_open.set(true);
+                    }
+                }
+            };
+            if items.is_empty() {
+                return button()
+                    .on_press(open_tags)
+                    .test_id("post-meta-tags")
+                    .accessibility_label(Some(SharedString::from("Add tags")))
+                    .flex_row()
+                    .items_center()
+                    .flex_shrink_0()
+                    .h(px(24.0))
+                    .px(px(6.0))
+                    .rounded(px(6.0))
+                    .border_1()
+                    .border_color(clear_color())
+                    .hover(|s| s.bg(theme().accent))
+                    .active(|s| s.opacity(0.75))
+                    .focus_visible(|s| s.border_color(theme().ring))
+                    .child(text("# Add tags").text_xs().text_color(move || theme().muted_foreground).opacity(0.75))
+                    .into_element();
+            }
+            let total = items.len();
+            let mut pills = button()
+                .on_press(open_tags)
+                .test_id("post-meta-tags")
+                .accessibility_label(Some(SharedString::from("Edit tags")))
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(5.0))
+                .px(px(4.0))
+                .py(px(2.0))
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(clear_color())
+                .hover(|s| s.bg(theme().accent))
+                .active(|s| s.opacity(0.75))
+                .focus_visible(|s| s.border_color(theme().ring));
+            for tag in items.into_iter().take(MAX_STRIP_TAGS) {
+                pills = pills.child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .h(px(20.0))
+                        .px(px(6.0))
+                        .rounded(px(5.0))
+                        .bg(move || theme().muted)
+                        .child(text(format!("#{tag}")).text_xs().text_color(move || theme().muted_foreground)),
+                );
+            }
+            if total > MAX_STRIP_TAGS {
+                pills = pills.child(
+                    text(format!("+{}", total - MAX_STRIP_TAGS))
+                        .text_xs()
+                        .text_color(move || theme().muted_foreground)
+                        .opacity(0.75),
+                );
+            }
+            pills.into_element()
+        };
+        strip = strip.child(dynamic(tags_preview));
+    }
+
+    strip = strip.child(view().flex_1().min_w(px(4.0))).child(
+        button()
+            .on_press(move || details_open.update(|open| *open = !*open))
+            .test_id("post-details-toggle")
+            .accessibility_label(Some(SharedString::from("Toggle post details")))
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .flex_shrink_0()
+            .h(px(24.0))
+            .px_2()
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(clear_color())
+            .hover(|s| s.bg(theme().accent))
+            .active(|s| s.opacity(0.75))
+            .focus_visible(|s| s.border_color(theme().ring))
+            .child(
+                text(move || if details_open.get() { "Less" } else { "Details" })
+                    .text_xs()
+                    .text_color(move || theme().muted_foreground),
+            )
+            .child(
+                text(move || if details_open.get() { "▴" } else { "▾" })
+                    .text_xs()
+                    .text_color(move || theme().muted_foreground)
+                    .opacity(0.75),
+            ),
+    );
+
+    // 3. Expandable Details drawer (mounted on demand).
+    let details_drawer = {
+        let ctx = ctx.clone();
+        let pending = pending_focus.clone();
+        move || {
+            let fm = ctx.document.front_matter();
+            let get = |key: &str| fm.as_ref().and_then(|f| f.get(key));
+            let text_of = |key: &str| get(key).map(|v| v.text()).unwrap_or_default();
+            let list_of = |key: &str| get(key).map(|v| v.list()).unwrap_or_default();
+
+            let date_focused = signal(false);
+            let date_key = keys.date;
+            let on_date_change = ctx.clone();
+            let on_now = ctx.clone();
+            let date_row = row()
+                .child(label("Date", Some(date_ref)))
+                .child(
+                    inline_field(date_focused, true)
+                        .value(move || date_text.get())
+                        .placeholder(time::format(&time::now(), date_style_default))
+                        .element_ref(&date_ref)
+                        .test_id(&format!("post-{date_key}"))
+                        .on_change(move |v: &str| {
+                            date_text.set(v.to_owned());
+                            on_date_change.set_field(date_key, written(Writes::Date, v));
+                        }),
+                )
+                .child(ui::quiet_button("Now", "post-date-now", "Set date to now", || false, move || {
+                    let style = time::style_of(&date_text.get_untracked()).unwrap_or(date_style_default);
+                    let now_str = time::format(&time::now(), style);
+                    date_text.set(now_str.clone());
+                    on_now.set_field(date_key, Some(Field::Date(now_str)));
+                }));
+
+            let mut drawer = view()
+                .pt_3()
+                .mt_1()
+                .gap(px(6.0))
+                .border_t_1()
+                .border_color(move || theme().border)
+                .test_id("post-details")
+                .child(date_row);
+
+            if let Some(slug) = keys.slug {
+                drawer = drawer.child(text_row(&ctx, "Slug", slug, text_of(slug), "From the file name when empty", Writes::TextOrNone, true));
+            }
+
+            drawer = drawer.child(list_row(&ctx, "Tags", keys.tags, tags_text, tags_ref, posts::tags));
+
+            if let Some(categories) = keys.categories {
+                let categories_text = signal(list_of(categories).join(", "));
+                let categories_ref = element_ref();
+                drawer = drawer.child(list_row(&ctx, "Categories", categories, categories_text, categories_ref, posts::categories));
+            }
+
+            drawer = drawer.child(text_row(
+                &ctx,
+                "Description",
+                keys.description,
+                text_of(keys.description),
+                "For listings and search engines",
+                Writes::TextOrNone,
+                false,
+            ));
+
+            let mut has_more = false;
+            if let Some(fm) = &fm {
+                let shown = [Some(keys.title), Some(keys.date), keys.draft, keys.slug, Some(keys.tags), keys.categories, Some(keys.description)];
+                for key in fm.keys() {
+                    if !shown.contains(&Some(key.as_str()))
+                        && let Some(other) = other_row(&ctx, fm, key)
+                    {
+                        drawer = drawer.child(other);
+                    }
+                }
+                has_more = fm.has_more();
+            }
+
+            let raw_ctx = ctx.clone();
+            let mut footer = view().flex_row().items_center().gap_2().pt_1();
+            if has_more {
+                footer = footer.child(
+                    text("More is in the text: Edit Front Matter as Text in the palette shows it")
+                        .text_xs()
+                        .flex_1()
+                        .text_color(move || theme().muted_foreground),
+                );
+            } else {
+                footer = footer.child(view().flex_1());
+            }
+            footer = footer.child(ui::quiet_button("Edit as text", "post-edit-raw", "Edit front matter as text", || false, move || {
+                raw_ctx.toggle_front_matter_text();
+            }));
+            drawer = drawer.child(footer);
+
+            if let Some(target) = pending.take() {
+                let target_ref = match target {
+                    PendingFocus::Date => date_ref,
+                    PendingFocus::Tags => tags_ref,
+                };
+                set_timeout(Duration::ZERO, move || target_ref.focus());
+            }
+
+            drawer
+        }
+    };
+
+    view()
         .key(format!("post-fields-{generation}"))
-        .gap_2()
+        .gap(px(6.0))
         .pb_4()
         .border_b_1()
         .border_color(move || theme().border)
@@ -746,39 +1194,10 @@ fn fields(ctx: &Ctx, site: Option<&Site>, generation: u64) -> AnyElement {
         // A press between the fields is the form's, not the text's: the
         // editor would take it as a click in the front matter.
         .on_press(|_: &PressEvent| {})
-        .child(text_row(ctx, "Title", keys.title, text_of(keys.title), "Title", Writes::Text))
-        .child(date_row);
-    if let Some(slug) = keys.slug {
-        form = form.child(text_row(ctx, "Slug", slug, text_of(slug), "From the file name when empty", Writes::TextOrNone));
-    }
-    form = form.child(list_row(ctx, "Tags", keys.tags, list_of(keys.tags), posts::tags));
-    if let Some(categories) = keys.categories {
-        form = form.child(list_row(ctx, "Categories", categories, list_of(categories), posts::categories));
-    }
-    form = form.child(text_row(
-        ctx,
-        "Description",
-        keys.description,
-        text_of(keys.description),
-        "For listings and search engines",
-        Writes::TextOrNone,
-    ));
-    if let Some(fm) = &fm {
-        let shown = [Some(keys.title), Some(keys.date), keys.draft, keys.slug, Some(keys.tags), keys.categories, Some(keys.description)];
-        for key in fm.keys() {
-            if !shown.contains(&Some(key.as_str()))
-                && let Some(other) = other_row(ctx, fm, key)
-            {
-                form = form.child(other);
-            }
-        }
-        if fm.has_more() {
-            form = form.child(
-                text("More is in the text: Edit Front Matter as Text in the palette shows it").text_xs().text_color(move || theme().muted_foreground),
-            );
-        }
-    }
-    form.into_element()
+        .child(title_input)
+        .child(strip)
+        .child(when(move || details_open.get(), details_drawer))
+        .into_element()
 }
 
 /// The posts list of the sidebar, filtered by what is typed over it.
@@ -835,7 +1254,7 @@ pub(super) fn posts_list(ctx: &Ctx) -> impl Fn() -> AnyElement + 'static {
             .flex_1()
             .child(
                 view().px_2().pt_2().pb_1().child(
-                    field()
+                    filter_field()
                         .default_value(filter.get_untracked())
                         .placeholder("Filter: words, #tag, draft")
                         .test_id("posts-filter")
@@ -874,5 +1293,21 @@ pub(super) fn posts_list(ctx: &Ctx) -> impl Fn() -> AnyElement + 'static {
                     .flex_1(),
             )
             .into_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_date_formats_timestamps_compactly() {
+        assert_eq!(short_date("2026-12-09T15:48:53+08:00"), "2026-12-09 15:48");
+        assert_eq!(short_date("2026-12-09 15:48:53 +0800"), "2026-12-09 15:48");
+        assert_eq!(short_date("2026-12-09 15:48:53"), "2026-12-09 15:48");
+        assert_eq!(short_date("2026-12-09"), "2026-12-09");
+        assert_eq!(short_date("'2025-03-04T09:05:00Z'"), "2025-03-04 09:05");
+        assert_eq!(short_date("   "), "");
+        assert_eq!(short_date("yesterday"), "yesterday");
     }
 }
