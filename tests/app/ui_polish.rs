@@ -352,11 +352,13 @@ fn full_height_sidebar_aligns_segmented_tabs_and_posts_filter() {
         "Expected editor title beside full-height sidebar: sidebar={sidebar:?}, title={title:?}"
     );
 
-    // Three equal-width recessed segmented tabs sit side-by-side with comfortable left inset.
+    // Three equal-width recessed segmented tabs sit side-by-side below the top drag band
+    // with generous left inset.
     let files_tab = app.screen().layout("id:sidebar-files").unwrap().expect("Files tab lays out");
     let outline_tab = app.screen().layout("id:sidebar-outline").unwrap().expect("Outline tab lays out");
     let posts_tab = app.screen().layout("id:sidebar-posts").unwrap().expect("Posts tab lays out");
-    assert!(files_tab.bounds.origin.x.0 >= 12.0, "Files tab should have comfortable left margin: {files_tab:?}");
+    assert!(files_tab.bounds.origin.x.0 >= 16.0, "Files tab should have generous left margin: {files_tab:?}");
+    assert!(files_tab.bounds.origin.y.0 >= 36.0, "Tabs should sit below the 36pt top drag band: {files_tab:?}");
     assert!((files_tab.bounds.origin.y.0 - posts_tab.bounds.origin.y.0).abs() <= 0.5, "Tabs should share one row");
     assert!((files_tab.bounds.size.width.0 - outline_tab.bounds.size.width.0).abs() <= 2.0, "Tabs should share width");
     assert!((outline_tab.bounds.size.width.0 - posts_tab.bounds.size.width.0).abs() <= 2.0, "Tabs should share width");

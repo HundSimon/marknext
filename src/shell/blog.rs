@@ -1255,9 +1255,9 @@ pub(super) fn posts_list(ctx: &Ctx) -> impl Fn() -> AnyElement + 'static {
                     sub = sub.child(
                         text(info.date)
                             .text_xs()
-                            .app_class("font-mono")
                             .flex_shrink_0()
-                            .text_color(move || theme().muted_foreground),
+                            .text_color(move || theme().muted_foreground)
+                            .opacity(0.85),
                     );
                 }
                 if info.draft {
@@ -1267,8 +1267,8 @@ pub(super) fn posts_list(ctx: &Ctx) -> impl Fn() -> AnyElement + 'static {
                             .items_center()
                             .gap(px(4.0))
                             .flex_shrink_0()
-                            .child(view().w(px(6.0)).h(px(6.0)).flex_shrink_0().rounded(px(3.0)).bg(draft_dot))
-                            .child(text("Draft").text_xs().text_color(move || theme().muted_foreground)),
+                            .child(view().w(px(5.0)).h(px(5.0)).flex_shrink_0().rounded(px(2.5)).bg(draft_dot))
+                            .child(text("Draft").text_xs().text_color(move || theme().muted_foreground).opacity(0.85)),
                     );
                 }
                 if !info.tags.is_empty() {
@@ -1279,7 +1279,7 @@ pub(super) fn posts_list(ctx: &Ctx) -> impl Fn() -> AnyElement + 'static {
                             .flex_1()
                             .min_w(px(0.0))
                             .text_color(move || theme().muted_foreground)
-                            .opacity(0.75),
+                            .opacity(0.7),
                     );
                 }
                 row_view = row_view.child(sub);
@@ -1298,57 +1298,62 @@ pub(super) fn posts_list(ctx: &Ctx) -> impl Fn() -> AnyElement + 'static {
             .flex_1()
             .min_h(px(0.0))
             .child(
-                view().px_3().pb_2().child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_1()
-                        .h(px(28.0))
-                        .px_2()
-                        .rounded(px(6.0))
-                        .border_1()
-                        .border_color(move || if filter_focused.get() { theme().ring } else { clear_color() })
-                        .bg(ui::sidebar_input)
-                        .child(
-                            filter_field(filter_focused)
-                                .value(move || filter.get())
-                                .placeholder("Filter posts…")
-                                .test_id("posts-filter")
-                                .on_change(move |v: &str| on_filter.post_filter.set(v.to_owned()))
-                                .on_submit(move |_: &str| {
-                                    if let Some(api) = on_filter.posts_ref.api::<TreeApi>() {
-                                        api.focus();
-                                    }
-                                }),
-                        )
-                        .child(when(
-                            move || !filter.with(String::is_empty),
-                            move || {
-                                button()
-                                    .on_press(move || filter.set(String::new()))
-                                    .test_id("posts-filter-clear")
-                                    .accessibility_label(Some(SharedString::from("Clear filter")))
-                                    .flex_row()
-                                    .items_center()
-                                    .justify_center()
-                                    .flex_shrink_0()
-                                    .w(px(18.0))
-                                    .h(px(18.0))
-                                    .rounded(px(4.0))
-                                    .hover(|s| s.bg(ui::sidebar_hover()))
-                                    .active(|s| s.opacity(0.75))
-                                    .focus_visible(|s| s.border_color(theme().ring))
-                                    .child(text("×").text_xs().text_color(move || theme().muted_foreground))
-                            },
-                        )),
-                ),
+                view()
+                    .px_4()
+                    .pb_1()
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .h(px(28.0))
+                            .px(px(8.0))
+                            .rounded(px(6.0))
+                            .border_1()
+                            .border_color(move || if filter_focused.get() { ui::sidebar_pill_border() } else { clear_color() })
+                            .bg(move || if filter_focused.get() { ui::sidebar_hover() } else { clear_color() })
+                            .hover(|s| s.bg(ui::sidebar_hover()))
+                            .child(
+                                filter_field(filter_focused)
+                                    .value(move || filter.get())
+                                    .placeholder("Filter posts…")
+                                    .test_id("posts-filter")
+                                    .on_change(move |v: &str| on_filter.post_filter.set(v.to_owned()))
+                                    .on_submit(move |_: &str| {
+                                        if let Some(api) = on_filter.posts_ref.api::<TreeApi>() {
+                                            api.focus();
+                                        }
+                                    }),
+                            )
+                            .child(when(
+                                move || !filter.with(String::is_empty),
+                                move || {
+                                    button()
+                                        .on_press(move || filter.set(String::new()))
+                                        .test_id("posts-filter-clear")
+                                        .accessibility_label(Some(SharedString::from("Clear filter")))
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_center()
+                                        .flex_shrink_0()
+                                        .w(px(18.0))
+                                        .h(px(18.0))
+                                        .rounded(px(4.0))
+                                        .hover(|s| s.bg(ui::sidebar_pill()))
+                                        .active(|s| s.opacity(0.75))
+                                        .focus_visible(|s| s.border_color(theme().ring))
+                                        .child(text("×").text_xs().text_color(move || theme().muted_foreground))
+                                },
+                            )),
+                    ),
             )
+            .child(view().mx_4().mb_1().h(px(1.0)).bg(ui::sidebar_pill_border).opacity(0.65))
             .child(when(
                 move || empty_message.with(Option::is_some),
                 move || {
                     text(move || empty_message.get().unwrap_or_default())
                         .text_xs()
-                        .px_5()
+                        .px_6()
                         .py_3()
                         .text_color(move || theme().muted_foreground)
                 },
@@ -1368,7 +1373,7 @@ pub(super) fn posts_list(ctx: &Ctx) -> impl Fn() -> AnyElement + 'static {
                     .accessibility_label("Posts")
                     .component_ref(&ctx.posts_ref)
                     .test_id("posts")
-                    .list_class("px-3 pb-3 gap-0.5")
+                    .list_class("px-4 pt-1 pb-3 gap-0.5")
                     .flex_1(),
             )
             .into_element()

@@ -60,19 +60,16 @@ pub fn pane_title_bar(
         .child(content)
 }
 
-/// Top header of the full-height sidebar: draggable window chrome that clears
-/// leading window controls (such as macOS traffic lights) when present, and
-/// settles with calm top breathing room otherwise.
+/// Top header of the full-height sidebar: reserves a calm top window-drag band
+/// matching the title bar height (and clearing leading window controls such as
+/// macOS traffic lights) above the segmented switcher.
 pub fn sidebar_top_bar(content: impl IntoElement) -> impl IntoElement {
     let window = current_window();
     let area = computed(move || window.title_bar());
     view()
         .flex_shrink(0.0)
-        .px_3()
-        .pt(move || {
-            let a = area.get();
-            Length::from(if a.left > Points(0.0) { a.top.max(Points(36.0)) } else { Points(10.0) })
-        })
+        .px_4()
+        .pt(move || Length::from(area.get().top.max(Points(36.0))))
         .pb_2()
         .window_drag(true)
         .child(content)
@@ -105,23 +102,23 @@ fn adaptive_rgba(light: u32, dark: u32) -> AdaptiveColor {
 
 /// Sidebar surface colors matching `theme.json`'s `--sidebar*` OKLCH tokens.
 pub fn sidebar_surface() -> AdaptiveColor {
-    adaptive_rgba(0xf4f2efff, 0x14120fff)
+    adaptive_rgba(0xf6f4f1ff, 0x161412ff)
 }
 
 pub fn sidebar_track() -> AdaptiveColor {
-    adaptive_rgba(0xe9e7e3ff, 0x1e1c19ff)
+    adaptive_rgba(0xeceae7ff, 0x110f0cff)
 }
 
 pub fn sidebar_pill() -> AdaptiveColor {
-    adaptive_rgba(0xfdfcfbff, 0x2a2825ff)
+    adaptive_rgba(0xfdfcfbff, 0x201e1bff)
 }
 
-pub fn sidebar_input() -> AdaptiveColor {
-    adaptive_rgba(0xeae8e5ff, 0x1f1d1aff)
+pub fn sidebar_pill_border() -> AdaptiveColor {
+    adaptive_rgba(0xe1dfdbff, 0x2a2725ff)
 }
 
 pub fn sidebar_hover() -> AdaptiveColor {
-    adaptive_rgba(0xeceae6ff, 0x211e1bff)
+    adaptive_rgba(0xefede9ff, 0x1c1a17ff)
 }
 
 /// The agent panel's text size, in points, until it is changed; the
@@ -320,12 +317,12 @@ pub fn sidebar_segmented_tab(
         .flex_row()
         .items_center()
         .justify_center()
-        .h(px(26.0))
+        .h(px(24.0))
         .px_2()
         .rounded(px(6.0))
         .bg(move || if fill() { sidebar_pill() } else { clear_color() })
         .border_1()
-        .border_color(move || if edge() { theme().border } else { clear_color() })
+        .border_color(move || if edge() { sidebar_pill_border() } else { clear_color() })
         .hover(|s| s.bg(sidebar_hover()))
         .active(|s| s.opacity(0.8))
         .focus_visible(|s| s.border_color(theme().ring))

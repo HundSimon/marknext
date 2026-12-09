@@ -2253,7 +2253,7 @@ pub fn shell() -> impl IntoElement {
                     move || {
                         text(move || empty_message.get().unwrap_or_default())
                             .text_xs()
-                            .px_5()
+                            .px_6()
                             .py_3()
                             .text_color(move || theme().muted_foreground)
                     },
@@ -2277,7 +2277,7 @@ pub fn shell() -> impl IntoElement {
                         .accessibility_label("Files")
                         .component_ref(&ctx.files_ref)
                         .test_id("files")
-                        .list_class("px-3 pb-3 gap-0.5")
+                        .list_class("px-4 pb-3 gap-0.5")
                         .flex_1(),
                 )
                 .into_element()
@@ -2322,7 +2322,7 @@ pub fn shell() -> impl IntoElement {
                 .min_h(px(0.0))
                 .child(when(
                     move || outline.with(Vec::is_empty),
-                    move || text("No headings").text_xs().px_5().py_3().text_color(move || theme().muted_foreground),
+                    move || text("No headings").text_xs().px_6().py_3().text_color(move || theme().muted_foreground),
                 ))
                 .child(
                     tree()
@@ -2352,7 +2352,7 @@ pub fn shell() -> impl IntoElement {
                         .accessibility_label("Outline")
                         .component_ref(&ctx.outline_ref)
                         .test_id("outline")
-                        .list_class("px-3 pb-3 gap-0.5")
+                        .list_class("px-4 pb-3 gap-0.5")
                         .flex_1(),
                 )
                 .into_element()
@@ -2518,8 +2518,8 @@ pub fn shell() -> impl IntoElement {
                 .min_h(px(0.0))
                 .child(
                     resizable_panel()
-                        .size(px(268.0))
-                        .min_size(px(180.0))
+                        .size(px(276.0))
+                        .min_size(px(188.0))
                         .visible({
                             let sidebar = ctx.sidebar;
                             move || sidebar.get().is_some()
