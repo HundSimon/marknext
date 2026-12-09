@@ -207,10 +207,11 @@ fn template_tags_are_kept_as_written() {
     // Written fresh, as an edit writes a block, every tag in a paragraph
     // comes out as it was: no escaped `<`, `_` or `*`.
     let (definitions_text, definitions) = definitions(&doc);
+    let normalized = text.replace("\r\n", "\n");
     for index in [1, 4, 5, 7, 8, 10] {
         let node = doc.child(index);
         let written = write::write_block(&schema, node, &definitions, &definitions_text);
-        assert!(text.contains(&written), "block {index} was written as {written:?}");
+        assert!(normalized.contains(&written), "block {index} was written as {written:?}");
     }
     // A tag inside code stays code.
     let code = doc.child(8).content().iter().find(|n| n.marks().iter().any(|m| m.ty.name() == "code")).map(|n| n.text_content());
