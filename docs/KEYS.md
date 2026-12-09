@@ -97,19 +97,22 @@ looking up from the file (or the open folder) for the generator's config file, s
 `config.toml` with `base_url`, or `astro.config.mjs`. A file outside any site gets none of this, except the fields
 when it has front matter.
 
-**The post's fields.** Above the text, a post shows its title, date, draft state, tags, categories, slug and
-description as fields, using the keys its generator reads (Astro's `pubDate`, Zola's `[taxonomies]`). Typing in a
-field changes that one line of the front matter, so comments, key order and quoting style elsewhere stay as they were.
-YAML (`---`) and TOML (`+++`) both work. Under the tags, the site's other tags show with how often they are used; a
-press adds one. "Now" sets the date to the current time, written the way the date already was. "Hide fields" folds
-them to one line. The front matter block itself folds to a line too, and shows its source when the caret goes in.
+**The post's fields.** A post's front matter shows at the top of the page as fields: title, date, draft state, slug,
+tags, categories and description, using the keys its generator reads (Astro's `pubDate`, Zola's `[taxonomies]`).
+Other keys get rows of their own, and a value no field can write, such as a nested list, shows as plain text. Typing
+in a field changes that one line of the front matter, so comments, key order and quoting style elsewhere stay as they
+were. YAML (`---`) and TOML (`+++`) both work. Under the tags and categories, the site's other terms show with how
+often they are used. A press adds one, and Tab puts in the first match for the term being typed. "Now" sets the date
+to the current time, written the way the date already was. The caret stays out of the front matter: Ctrl+Home, Up and
+Backspace stop at the first line after it. **Edit Front Matter as Text** in the palette shows its source to edit by
+hand, and the fields come back once the caret leaves it.
 
 **New Post** (mod+alt+n) asks for a title and makes the file. Hugo and Zola posts go in the section of the open post,
 or in `content/posts` (or `content/blog`), and can be a folder with `index.md`, so images sit beside the text. Hexo
 and Jekyll posts start in `_drafts`; the others start with `draft: true`. Hugo's archetype or Hexo's scaffold is used
 when there is one.
 
-**Publish Post** (in the palette, or the "Publish" button on a draft) sets `draft` to false and the date to now. Hexo
+**Publish Post** (in the palette) sets `draft` to false and the date to now. Hexo
 and Jekyll drafts move from `_drafts` into the posts folder (Jekyll's get the date in their name). If `settings.json`
 has a publish command, it runs next in the agent panel, from the site's folder. `{title}`, `{file}` and `{path}` in it
 stand for the post's:

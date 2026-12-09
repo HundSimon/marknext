@@ -743,6 +743,9 @@ fn fields(ctx: &Ctx, site: Option<&Site>, generation: u64) -> AnyElement {
         .border_b_1()
         .border_color(move || theme().border)
         .test_id("post-fields")
+        // A press between the fields is the form's, not the text's: the
+        // editor would take it as a click in the front matter.
+        .on_press(|_: &PressEvent| {})
         .child(text_row(ctx, "Title", keys.title, text_of(keys.title), "Title", Writes::Text))
         .child(date_row);
     if let Some(slug) = keys.slug {

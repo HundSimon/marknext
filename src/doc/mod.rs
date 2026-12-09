@@ -159,7 +159,7 @@ fn state(doc: Node) -> Result<EditorState, String> {
         plugins
     });
     if let Some(start) = start {
-        config = config.selection(TextSelection::create(&doc, start, None).into());
+        config = config.selection(TextSelection::create(&doc, start, None));
     }
     EditorState::create(config).map_err(|e| format!("{e:?}"))
 }

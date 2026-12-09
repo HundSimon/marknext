@@ -85,7 +85,7 @@ impl PluginSpec for KeepOut {
         let start = body_start(doc)?;
         let out = |p: usize| if p < fm_end { start } else { p };
         let next: Selection = match selection.kind() {
-            SelectionKind::Text(_) => TextSelection::create(doc, out(selection.anchor()), Some(out(selection.head()))).into(),
+            SelectionKind::Text(_) => TextSelection::create(doc, out(selection.anchor()), Some(out(selection.head()))),
             // Select All takes the text after it.
             SelectionKind::All(_) => {
                 let last = doc
@@ -93,9 +93,9 @@ impl PluginSpec for KeepOut {
                     .ok()
                     .and_then(|at| Selection::find_from(&at, -1, true))
                     .map_or(start, |s| s.head().max(start));
-                TextSelection::create(doc, start, Some(last)).into()
+                TextSelection::create(doc, start, Some(last))
             }
-            _ => TextSelection::create(doc, start, None).into(),
+            _ => TextSelection::create(doc, start, None),
         };
         let mut tr = new.tr();
         tr.set_selection(next);
