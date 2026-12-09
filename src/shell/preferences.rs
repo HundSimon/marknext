@@ -245,7 +245,6 @@ pub(super) fn settings_dialog(ctx: &Ctx) -> impl Fn() -> AnyElement + 'static {
         };
         let publish_text = if ctx.publish_command.is_empty() { "Nothing yet".to_owned() } else { ctx.publish_command.join(" ") };
         let (edit_settings, edit_keymap, done, cancel) = (ctx.clone(), ctx.clone(), ctx.clone(), ctx.clone());
-        let status = ctx.status;
         dialog()
             .animation(ModalAnimation::Fade)
             .on_cancel(move || cancel.close_settings())
@@ -263,6 +262,7 @@ pub(super) fn settings_dialog(ctx: &Ctx) -> impl Fn() -> AnyElement + 'static {
                         .child(
                             view()
                                 .flex_row()
+                                .flex_shrink_0()
                                 .items_center()
                                 .px_5()
                                 .pt_4()
@@ -274,8 +274,9 @@ pub(super) fn settings_dialog(ctx: &Ctx) -> impl Fn() -> AnyElement + 'static {
                         )
                         .child(
                             scroll()
-                                .flex_1()
+                                .flex_shrink(1.0)
                                 .min_h(px(0.0))
+                                .test_id("settings:body")
                                 .child(
                                     view()
                                         .px_5()
@@ -325,20 +326,13 @@ pub(super) fn settings_dialog(ctx: &Ctx) -> impl Fn() -> AnyElement + 'static {
                         .child(
                             view()
                                 .flex_row()
+                                .flex_shrink_0()
                                 .items_center()
-                                .gap_3()
+                                .justify_end()
                                 .px_5()
                                 .py_3()
                                 .border_t_1()
                                 .border_color(move || theme().border)
-                                .child(
-                                    text(status)
-                                        .test_id("settings:status")
-                                        .text_xs()
-                                        .flex_1()
-                                        .truncate()
-                                        .text_color(move || theme().muted_foreground),
-                                )
                                 .child(ui::push_button("Done", "settings:done", true, || false, move || done.close_settings())),
                         ),
                 ),

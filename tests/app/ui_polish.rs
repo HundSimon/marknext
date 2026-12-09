@@ -147,6 +147,44 @@ fn settings_dialog_fits_inside_a_compact_viewport() {
     assert!(done.bounds.origin.y.0 + done.bounds.size.height.0 <= viewport.height.0, "Done button clipped off compact viewport: {done:?}");
     let dialog = app.screen().layout("id:settings").unwrap().expect("Settings dialog lays out");
     assert!(dialog.bounds.size.width.0 <= viewport.width.0, "Settings dialog overflowed narrow viewport: {dialog:?}");
+    assert!(dialog.bounds.size.height.0 <= viewport.height.0, "Settings dialog overflowed compact viewport: {dialog:?}");
+    let body = app.screen().layout("id:settings:body").unwrap().expect("Settings body lays out");
+    assert!(body.bounds.size.height.0 >= 150.0, "Settings body collapsed in compact viewport: {body:?}");
+    assert!(
+        app.screen().layout("id:settings:status").unwrap().is_none(),
+        "Settings dialog should not display the document status bar text"
+    );
+
+    app.press("id:settings:done").unwrap();
+    app.wait_for_gone("Appearance", Duration::from_secs(2)).unwrap();
+}
+
+#[test]
+fn settings_dialog_body_is_visible_in_a_normal_viewport() {
+    config_home();
+    let dir = TempDir::new("normal-settings");
+    let note = dir.path().join("note.md");
+    std::fs::write(&note, TEXT).unwrap();
+    let args = startup::Args { file: Some(note), help: false, config_dir: None };
+    let mut app = crate::start_headless(args, dir.path().join("data"), true);
+    app.wait_for("Ready").unwrap();
+    app.press_key("ctrl+,").unwrap();
+    app.wait_for("Appearance").unwrap();
+
+    let dialog = app.screen().layout("id:settings").unwrap().expect("Settings dialog lays out");
+    let body = app.screen().layout("id:settings:body").unwrap().expect("Settings body lays out");
+    let appearance = app.screen().layout("id:settings:appearance:system").unwrap().expect("Appearance button lays out");
+    assert!(body.bounds.size.height.0 >= 300.0, "Settings body collapsed in normal viewport: {body:?}");
+    assert!(
+        appearance.bounds.origin.y.0 >= body.bounds.origin.y.0
+            && appearance.bounds.origin.y.0 + appearance.bounds.size.height.0
+                <= body.bounds.origin.y.0 + body.bounds.size.height.0,
+        "Appearance control fell outside settings body: appearance={appearance:?}, body={body:?}, dialog={dialog:?}"
+    );
+    assert!(
+        app.screen().layout("id:settings:status").unwrap().is_none(),
+        "Settings dialog should not display the document status bar text"
+    );
 
     app.press("id:settings:done").unwrap();
     app.wait_for_gone("Appearance", Duration::from_secs(2)).unwrap();
