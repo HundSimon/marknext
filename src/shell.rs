@@ -10,6 +10,8 @@ use std::{
     time::Duration,
 };
 
+mod preferences;
+
 use nsh_base::{
     CommandItem, EditorApi, MarkdownOptions, TreeApi, TreeEntry, TreeItem, command, diff_view, dialog, editor, input,
     h_resizable, resizable_panel,
@@ -20,6 +22,7 @@ use nsh_core::{
     element::{KeyOptions, KeyScope, Spawned},
     file_dialog::{FileFilter, OpenDialog, SaveDialog},
     keymap::OverFocused,
+    platform::Appearance,
     prelude::*,
 };
 use serde_json::{Value, json};
@@ -124,7 +127,7 @@ struct Pending {
 /// The AI actions' state. Clones share it.
 #[derive(Clone)]
 struct Ai {
-    config: Rc<actions::Config>,
+    config: Rc<RefCell<actions::Config>>,
     /// The window's owner: a run started from the palette outlives it.
     owner: Owner,
     pending: Rc<RefCell<Option<Pending>>>,
@@ -184,6 +187,14 @@ struct Ctx {
     recent: Rc<RefCell<Recent>>,
     draft: Draft,
     autosave: Rc<RefCell<Option<Spawned<()>>>>,
+    /// Where `settings.json` and `keymap.json` are.
+    config_dir: Option<PathBuf>,
+    /// The settings dialog shows.
+    settings_open: Signal<bool>,
+    /// Light, dark or the system's, as `settings.json` has it.
+    appearance: Signal<Appearance>,
+    /// The runner AI actions use, by name; `None` is the first installed.
+    ai_runner: Signal<Option<String>>,
 }
 
 impl Ctx {
@@ -953,7 +964,7 @@ impl Ctx {
             self.say("AI actions work in the rich text view (Toggle Source Mode)");
             return;
         }
-        let Some(runner) = self.ai.config.runner().cloned() else {
+        let Some(runner) = self.ai.config.borrow().runner().cloned() else {
             self.say("No AI command found: install claude, codex or opencode, or set \"ai\" in settings.json");
             return;
         };
@@ -1053,7 +1064,7 @@ impl Ctx {
             return;
         }
         if let Some(name) = id.strip_prefix("ai:action:") {
-            if let Some(action) = self.ai.config.actions.iter().find(|a| a.name == name).cloned() {
+            if let Some(action) = self.ai.config.borrow().actions.iter().find(|a| a.name == name).cloned() {
                 self.ask(&action.name, &action.instruction, action.mode);
             }
             return;
@@ -1120,7 +1131,8 @@ impl Ctx {
             "view::LargerAgentText" => self.set_agent_text_size(ui::agent_text_step(self.panel.text_size.get_untracked(), 1.0)),
             "view::SmallerAgentText" => self.set_agent_text_size(ui::agent_text_step(self.panel.text_size.get_untracked(), -1.0)),
             "view::ResetAgentText" => self.set_agent_text_size(ui::AGENT_TEXT_SIZE),
-            "file::RevealSettings" => match settings::config_dir() {
+            "settings::Open" => self.settings_open.set(true),
+            "file::RevealSettings" => match self.config_dir.clone() {
                 Some(dir) => {
                     let _ = std::fs::create_dir_all(&dir);
                     drop(open_path(dir));
@@ -1297,7 +1309,12 @@ pub fn shell() -> impl IntoElement {
         _ => None,
     };
     let cwd = workspace_root.clone().or_else(|| folder_of(document.path())).or_else(|| std::env::current_dir().ok());
-    let (settings_value, settings_problem) = settings::load_settings();
+    let config_dir = args.config_dir.clone().or_else(settings::config_dir);
+    let (settings_value, settings_problem) = settings::load_settings(config_dir.as_deref());
+    let (appearance, appearance_problem) = settings::appearance(settings_value.as_ref());
+    if appearance != Appearance::System {
+        set_color_scheme(appearance);
+    }
     let (profiles, profile_problems) = profiles::load(settings_value.as_ref());
     let (ai_config, ai_problems) = actions::load(settings_value.as_ref());
     // Kept from the last run even when a file was asked for.
@@ -1326,7 +1343,7 @@ pub fn shell() -> impl IntoElement {
         conflict: signal(false),
         compare: signal(None),
         ai: Ai {
-            config: Rc::new(ai_config),
+            config: Rc::new(RefCell::new(ai_config.clone())),
             owner: Owner::current(),
             pending: Rc::new(RefCell::new(None)),
             shown: signal(None),
@@ -1364,16 +1381,20 @@ pub fn shell() -> impl IntoElement {
         recent: Rc::new(RefCell::new(recent)),
         draft,
         autosave: Rc::new(RefCell::new(None)),
+        config_dir: config_dir.clone(),
+        settings_open: signal(false),
+        appearance: signal(appearance),
+        ai_runner: signal(ai_config.chosen.clone()),
     };
 
     // The system the app runs on, as the engine reports it (tests run as
     // Linux everywhere).
     let macos = os() == nsh_core::platform::Os::MacOs;
-    let (bindings, problems) = match settings::keymap_path() {
-        Some(path) => commands::load_keymap(&path, macos),
+    let (bindings, problems) = match &config_dir {
+        Some(dir) => commands::load_keymap(&dir.join(settings::KEYMAP_FILE), macos),
         None => commands::keymap(None, macos),
     };
-    let problems: Vec<String> = problems.into_iter().chain(settings_problem).chain(profile_problems).chain(ai_problems).collect();
+    let problems: Vec<String> = problems.into_iter().chain(settings_problem).chain(appearance_problem).chain(profile_problems).chain(ai_problems).collect();
     for problem in &problems {
         log::warn!("{problem}");
     }
@@ -1583,7 +1604,7 @@ pub fn shell() -> impl IntoElement {
                         }
                     })
                     .chain(agent_items("Start ", "Agent"))
-                    .chain(ctx.ai.config.actions.iter().map(|a| CommandItem::new(format!("ai:action:{}", a.name), format!("AI: {}", a.name)).group("AI")))
+                    .chain(ctx.ai.config.borrow().actions.iter().map(|a| CommandItem::new(format!("ai:action:{}", a.name), format!("AI: {}", a.name)).group("AI")))
                     .collect(),
                 PaletteMode::Agents => agent_items("", "Start in a new tab").collect(),
                 PaletteMode::Ask | PaletteMode::Files | PaletteMode::Headings | PaletteMode::Search => Vec::new(),
@@ -1611,6 +1632,7 @@ pub fn shell() -> impl IntoElement {
                     let lower = q.to_lowercase();
                     items.extend(
                         config
+                            .borrow()
                             .actions
                             .iter()
                             .filter(|a| a.name.to_lowercase().contains(&lower))
@@ -2111,4 +2133,5 @@ pub fn shell() -> impl IntoElement {
         .child(when(ctx.find.open, find_keys))
         .child(when(palette_open, palette))
         .child(when(compare_open, compare))
+        .child(when(ctx.settings_open, preferences::settings_dialog(&ctx)))
 }

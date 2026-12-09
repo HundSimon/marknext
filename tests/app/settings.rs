@@ -1,0 +1,80 @@
+//! The settings dialog, each run with a config folder of its own.
+
+use std::time::Duration;
+
+use nsh_app_marknext::startup;
+use serde_json::{Value, json};
+
+use crate::{TEXT, TempDir, shows, start_headless};
+
+fn settings_in(dir: &std::path::Path) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(dir.join("settings.json")).unwrap()).unwrap()
+}
+
+#[test]
+fn the_settings_dialog_changes_the_look_and_the_runner_and_keeps_the_rest() {
+    let dir = TempDir::new("settings");
+    let config = dir.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let mine = json!({
+        "agents": [ { "name": "aider", "command": ["aider"] } ],
+        "ai": { "runners": [ { "name": "Fake", "command": ["sh", "-c", "cat"] } ] }
+    });
+    std::fs::write(config.join("settings.json"), mine.to_string()).unwrap();
+    let note = dir.path().join("note.md");
+    std::fs::write(&note, TEXT).unwrap();
+    let args = startup::Args { file: Some(note), help: false, config_dir: Some(config.clone()) };
+    let mut app = start_headless(args, dir.path().join("data"), true);
+    app.wait_for("Ready").unwrap();
+
+    app.press_key("ctrl+,").unwrap();
+    app.wait_for("Appearance").unwrap();
+    assert!(shows(&app, "Fake"), "{:?}", app.screen().texts());
+
+    app.press("id:settings:appearance:dark").unwrap();
+    app.settle();
+    assert!(shows(&app, "Appearance: dark"), "{:?}", app.screen().texts());
+    assert_eq!(settings_in(&config)["appearance"], "dark");
+
+    app.press("id:settings:runner:Fake").unwrap();
+    app.settle();
+    let written = settings_in(&config);
+    assert_eq!(written["ai"]["use"], "Fake");
+    assert_eq!(written["ai"]["runners"], mine["ai"]["runners"]);
+    assert_eq!(written["agents"], mine["agents"]);
+
+    app.press("id:settings:runner:auto").unwrap();
+    app.press("id:settings:appearance:system").unwrap();
+    app.settle();
+    let written = settings_in(&config);
+    assert_eq!(written.get("appearance"), None);
+    assert_eq!(written["ai"].get("use"), None);
+
+    app.press("id:settings:column:more").unwrap();
+    app.settle();
+    assert!(shows(&app, "840 pt"), "{:?}", app.screen().texts());
+    app.press("id:settings:column:reset").unwrap();
+    app.press("id:settings:agent-text:less").unwrap();
+    app.settle();
+    assert!(shows(&app, "760 pt") && shows(&app, "12 pt"), "{:?}", app.screen().texts());
+
+    app.press_key("escape").unwrap();
+    app.wait_for_gone("Appearance", Duration::from_secs(2)).unwrap();
+}
+
+#[test]
+fn a_broken_settings_file_is_left_alone() {
+    let dir = TempDir::new("settings-broken");
+    let config = dir.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("settings.json"), "{ \"ai\": ").unwrap();
+    let args = startup::Args { file: None, help: false, config_dir: Some(config.clone()) };
+    let mut app = start_headless(args, dir.path().join("data"), true);
+    app.settle();
+    app.press_key("ctrl+,").unwrap();
+    app.wait_for("Appearance").unwrap();
+    app.press("id:settings:appearance:light").unwrap();
+    app.settle();
+    assert!(shows(&app, "Not saved: settings.json has a mistake"), "{:?}", app.screen().texts());
+    assert_eq!(std::fs::read_to_string(config.join("settings.json")).unwrap(), "{ \"ai\": ");
+}

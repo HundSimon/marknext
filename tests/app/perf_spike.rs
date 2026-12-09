@@ -50,7 +50,7 @@ fn a_six_thousand_line_document() {
     std::fs::write(&path, &text).unwrap();
 
     let started = Instant::now();
-    let mut app = start_headless(startup::Args { file: Some(path), help: false }, dir.path().join("data"), false);
+    let mut app = start_headless(startup::Args { file: Some(path), help: false, config_dir: None }, dir.path().join("data"), false);
     app.wait_for("Section 0").unwrap();
     println!("headless start to first screen: {:?}", started.elapsed());
 

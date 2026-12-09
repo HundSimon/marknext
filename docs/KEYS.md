@@ -13,6 +13,7 @@ These work whether the document or the agent panel has the focus.
 | Key | Command |
 |---|---|
 | mod+shift+p | Show all commands |
+| mod+, | Settings |
 | ctrl+` | Toggle the agent panel |
 | mod+shift+l | Toggle the sidebar |
 | mod+shift+e | Show the files in the sidebar |
@@ -106,6 +107,14 @@ the match selected.
 Started without a file, Marknext opens the last workspace and file, with the cursor where it was. On Linux it runs
 once: `marknext notes.md` while it runs opens `notes.md` in the window that is already open.
 
+## Settings
+
+mod+, (or "Settings…" in the palette) opens the settings: light, dark or the system's appearance, the text column's
+width, the agent panel's text size, and which AI command the AI actions use. Each change takes effect at once. The
+appearance and the AI command are written to `settings.json` in the config folder, changing only those two keys; the
+widths and sizes are kept with the session. Agent profiles, AI commands and actions, and keys are set in
+`settings.json` and `keymap.json`, which the dialog's buttons open, and read the next time Marknext starts.
+
 ## Changing keys
 
 Put a `keymap.json` in the config folder (`~/.config/marknext/`, or `$XDG_CONFIG_HOME/marknext/`; the palette's "Open
@@ -142,5 +151,5 @@ does the other one, and Escape stops the command and discards the reply. Putting
 takes back. If you edit those blocks while the reply is being written, it is not put in.
 
 The first of `claude -p`, `codex exec` and `opencode run` found on PATH does the work. The `ai` section of
-`settings.json` can pick another, add commands of your own, and add actions; see `src/agent/actions.rs`. The app keeps
+`settings.json` can pick another (so can the settings, mod+,), add commands of your own, and add actions; see `src/agent/actions.rs`. The app keeps
 no keys and calls no service itself.

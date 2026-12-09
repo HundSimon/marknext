@@ -11,6 +11,10 @@ pub struct Args {
     pub file: Option<PathBuf>,
     /// `-h` / `--help`.
     pub help: bool,
+    /// The folder `settings.json` and `keymap.json` are in, instead of
+    /// the platform's config folder. Not read from the command line: tests
+    /// give each run its own.
+    pub config_dir: Option<PathBuf>,
 }
 
 impl Args {
@@ -33,7 +37,7 @@ impl Args {
     }
 }
 
-static ARGS: Mutex<Args> = Mutex::new(Args { file: None, help: false });
+static ARGS: Mutex<Args> = Mutex::new(Args { file: None, help: false, config_dir: None });
 
 /// Records the arguments for the app root.
 pub fn set(args: Args) {

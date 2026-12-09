@@ -1,9 +1,10 @@
-//! Where the app keeps its files: the config folder (`keymap.json`) and
-//! the recent files list in nsh's data folder.
+//! Where the app keeps its files: the config folder (`settings.json`,
+//! `keymap.json`) and the recent files list in nsh's data folder.
 
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
+use nsh_core::platform::Appearance;
+use serde_json::{Map, Value};
 
 /// `$XDG_CONFIG_HOME/marknext`, else `~/.config/marknext`, or
 /// `%APPDATA%\marknext` on Windows.
@@ -11,14 +12,13 @@ pub fn config_dir() -> Option<PathBuf> {
     crate::platform::config_base().map(|base| base.join("marknext"))
 }
 
-pub fn keymap_path() -> Option<PathBuf> {
-    config_dir().map(|d| d.join("keymap.json"))
-}
+pub const SETTINGS_FILE: &str = "settings.json";
+pub const KEYMAP_FILE: &str = "keymap.json";
 
-/// `settings.json` from the config folder: `None` when there is none, and
-/// what was wrong with it.
-pub fn load_settings() -> (Option<Value>, Option<String>) {
-    let Some(path) = config_dir().map(|d| d.join("settings.json")) else { return (None, None) };
+/// `settings.json` from the config folder `dir`: `None` when there is
+/// none, and what was wrong with it.
+pub fn load_settings(dir: Option<&Path>) -> (Option<Value>, Option<String>) {
+    let Some(path) = dir.map(|d| d.join(SETTINGS_FILE)) else { return (None, None) };
     match std::fs::read_to_string(&path) {
         Ok(text) => match serde_json::from_str(&text) {
             Ok(value) => (Some(value), None),
@@ -26,6 +26,85 @@ pub fn load_settings() -> (Option<Value>, Option<String>) {
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (None, None),
         Err(e) => (None, Some(format!("{}: {e}", path.display()))),
+    }
+}
+
+/// Sets `key` (a path into nested objects, such as `["ai", "use"]`) in
+/// the settings file `file` to `value`, or takes it out when `value` is
+/// `None`; an object left empty by that goes too. Everything else in the
+/// file stays. A missing file is made. A file that is not a JSON object
+/// is left alone and the error says why.
+pub fn write_setting(file: &Path, key: &[&str], value: Option<Value>) -> Result<(), String> {
+    let name = file.file_name().map_or_else(|| file.display().to_string(), |n| n.to_string_lossy().into_owned());
+    let mut root = match std::fs::read_to_string(file) {
+        Ok(text) if text.trim().is_empty() => Map::new(),
+        Ok(text) => match serde_json::from_str::<Value>(&text) {
+            Ok(Value::Object(map)) => map,
+            Ok(_) => return Err(format!("{name} is not a JSON object, so it was left as it is")),
+            Err(e) => return Err(format!("{name} has a mistake ({e}); fix it to save settings")),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Map::new(),
+        Err(e) => return Err(format!("{}: {e}", file.display())),
+    };
+    set_in(&mut root, key, value).map_err(|at| format!("{name}: \"{at}\" is not an object, so it was left as it is"))?;
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let mut text = serde_json::to_string_pretty(&Value::Object(root)).expect("a JSON value prints");
+    text.push('\n');
+    crate::doc::disk::write_atomic(file, text.as_bytes()).map_err(|e| format!("{}: {e}", file.display()))
+}
+
+/// Sets or takes out `key` under `map`; `Err` names a key on the way that
+/// holds something other than an object.
+fn set_in(map: &mut Map<String, Value>, key: &[&str], value: Option<Value>) -> Result<(), String> {
+    let Some((first, rest)) = key.split_first() else { return Ok(()) };
+    if rest.is_empty() {
+        match value {
+            Some(value) => map.insert((*first).to_owned(), value),
+            None => map.remove(*first),
+        };
+        return Ok(());
+    }
+    if value.is_none() && !map.contains_key(*first) {
+        return Ok(());
+    }
+    let inner = map.entry((*first).to_owned()).or_insert_with(|| Value::Object(Map::new()));
+    let Value::Object(inner) = inner else { return Err((*first).to_owned()) };
+    set_in(inner, rest, value)?;
+    if inner.is_empty() {
+        map.remove(*first);
+    }
+    Ok(())
+}
+
+/// The `appearance` setting: `"system"` (or none), `"light"` or `"dark"`,
+/// and what was wrong with it.
+pub fn appearance(settings: Option<&Value>) -> (Appearance, Option<String>) {
+    match settings.and_then(|s| s.get("appearance")) {
+        None => (Appearance::System, None),
+        Some(value) => match value.as_str().and_then(appearance_named) {
+            Some(appearance) => (appearance, None),
+            None => (Appearance::System, Some(format!("settings.json: \"appearance\" should be \"system\", \"light\" or \"dark\", not {value}"))),
+        },
+    }
+}
+
+fn appearance_named(name: &str) -> Option<Appearance> {
+    match name {
+        "system" => Some(Appearance::System),
+        "light" => Some(Appearance::Light),
+        "dark" => Some(Appearance::Dark),
+        _ => None,
+    }
+}
+
+/// How `appearance` is written in `settings.json`.
+pub fn appearance_name(appearance: Appearance) -> &'static str {
+    match appearance {
+        Appearance::System => "system",
+        Appearance::Light => "light",
+        Appearance::Dark => "dark",
     }
 }
 
@@ -196,6 +275,53 @@ mod tests {
         session.save(&file);
         assert_eq!(Session::load(&file), session);
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_setting_is_written_and_the_rest_of_the_file_stays() {
+        let dir = std::env::temp_dir().join(format!("marknext-write-setting-{}", std::process::id()));
+        let file = dir.join("settings.json");
+        write_setting(&file, &["appearance"], Some("dark".into())).unwrap();
+        let read = || serde_json::from_str::<Value>(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(read(), serde_json::json!({ "appearance": "dark" }));
+
+        std::fs::write(&file, r#"{ "agents": [ { "name": "aider", "command": ["aider"] } ], "ai": { "runners": [] } }"#).unwrap();
+        write_setting(&file, &["ai", "use"], Some("Codex".into())).unwrap();
+        write_setting(&file, &["appearance"], Some("light".into())).unwrap();
+        let value = read();
+        assert_eq!(value["ai"], serde_json::json!({ "runners": [], "use": "Codex" }));
+        assert_eq!(value["agents"][0]["name"], "aider");
+        assert_eq!(appearance(Some(&value)), (Appearance::Light, None));
+
+        write_setting(&file, &["ai", "use"], None).unwrap();
+        assert_eq!(read()["ai"], serde_json::json!({ "runners": [] }));
+        std::fs::write(&file, r#"{ "ai": { "use": "x" } }"#).unwrap();
+        write_setting(&file, &["ai", "use"], None).unwrap();
+        assert_eq!(read(), serde_json::json!({}));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_broken_settings_file_is_not_overwritten() {
+        let dir = std::env::temp_dir().join(format!("marknext-broken-setting-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings.json");
+        std::fs::write(&file, "{ \"ai\": ").unwrap();
+        assert!(write_setting(&file, &["appearance"], Some("dark".into())).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ \"ai\": ");
+        std::fs::write(&file, r#"{ "ai": "claude" }"#).unwrap();
+        assert!(write_setting(&file, &["ai", "use"], Some("Codex".into())).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn appearance_reads_its_three_names() {
+        assert_eq!(appearance(None).0, Appearance::System);
+        let dark = serde_json::json!({ "appearance": "dark" });
+        assert_eq!(appearance(Some(&dark)), (Appearance::Dark, None));
+        let odd = serde_json::json!({ "appearance": "sepia" });
+        assert_eq!(appearance(Some(&odd)).0, Appearance::System);
+        assert!(appearance(Some(&odd)).1.is_some());
     }
 
     #[test]

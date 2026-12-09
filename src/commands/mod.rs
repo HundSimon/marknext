@@ -68,6 +68,7 @@ pub const COMMANDS: &[Spec] = &[
     find("find::Previous", "Find Previous", "Edit", &["shift+f3"]),
     find("find::ReplaceAll", "Replace All", "Edit", &["mod+alt+enter"]),
     find("find::Close", "Close the Find Bar", "Edit", &[]),
+    global("settings::Open", "Settings…", "File", &["mod+,"]),
     document("file::RevealSettings", "Open Settings Folder", "File", &[]),
     document("edit::Paragraph", "Paragraph", "Format", &["mod+0"]),
     document("edit::Heading1", "Heading 1", "Format", &["mod+1"]),

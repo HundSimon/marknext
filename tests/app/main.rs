@@ -9,6 +9,7 @@ mod agents_spike;
 mod draft;
 mod hygiene;
 mod perf_spike;
+mod settings;
 
 use std::{
     path::{Path, PathBuf},
@@ -151,7 +152,7 @@ fn start_configured(manual_clock: bool, with_other: bool) -> Run {
         std::fs::create_dir_all(other.parent().unwrap()).unwrap();
         std::fs::write(&other, "# Other\n\nfirst line\n\na unique needle line\n").unwrap();
     }
-    let mut app = start_headless(startup::Args { file: Some(note.clone()), help: false }, dir.path().join("data"), manual_clock);
+    let mut app = start_headless(startup::Args { file: Some(note.clone()), help: false, config_dir: None }, dir.path().join("data"), manual_clock);
     app.wait_for("Ready").unwrap();
     Run { app, note, _dir: dir }
 }
@@ -667,7 +668,7 @@ fn real_claude_rewrites_a_paragraph() {
     let mut app = {
         let _boot = START_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::fs::write(&settings, r#"{ "ai": { "use": "Claude Code" } }"#).unwrap();
-        startup::set(startup::Args { file: Some(note.clone()), help: false });
+        startup::set(startup::Args { file: Some(note.clone()), help: false, config_dir: None });
         let viewport = Size::new(px(1100.0), px(760.0));
         let config = EngineConfig {
             viewport,
