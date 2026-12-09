@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use nsh_base::{rich_editor::view::RichEditorClasses, tokens_of};
-use nsh_core::prelude::*;
+use nsh_core::{element::desktop::current_window, prelude::*};
 
 /// The theme file, as `nsh.json` names it.
 pub const THEME: &str = include_str!("../../theme.json");
@@ -21,6 +21,30 @@ pub const COLUMN_STEP: f32 = 80.0;
 /// `width` moved by `steps` steps, kept between the narrowest and widest.
 pub fn column_step(width: f32, steps: f32) -> f32 {
     (width + steps * COLUMN_STEP).clamp(COLUMN_MIN, COLUMN_MAX)
+}
+
+/// The window's own title bar holding `content`: a row as tall as the
+/// window's title bar area that moves the window when dragged, padded
+/// clear of the window controls at each edge.
+///
+/// It stands in for nsh-base's `title_bar()`, which works its padding out
+/// from the window's width as the window state reports it. The engine
+/// holds that report back until a resize settles (150 ms), so while the
+/// window grew the stale width turned into right padding and the title
+/// stayed centred on the old width until the drag stopped. This bar spans
+/// the whole window, so the controls' widths are its padding as they are.
+pub fn window_title_bar(content: impl IntoElement) -> impl IntoElement {
+    let window = current_window();
+    let area = computed(move || window.title_bar());
+    view()
+        .flex_row()
+        .items_center()
+        .flex_shrink(0.0)
+        .min_h(move || Length::from(area.get().top))
+        .pl(move || Length::from(area.get().left))
+        .pr(move || Length::from(area.get().right))
+        .window_drag(true)
+        .child(content)
 }
 
 /// Sets the app's theme over nsh's default.

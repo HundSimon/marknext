@@ -14,7 +14,7 @@ use nsh_base::{
     CommandItem, EditorApi, MarkdownOptions, TreeApi, TreeEntry, TreeItem, command, diff_view, dialog, editor, input,
     h_resizable, resizable_panel,
     rich_editor::view::{RichEditorChange, RichEditorPastedFiles, RichEditorSelection, rich_editor},
-    text_view, theme, title_bar, tree,
+    text_view, theme, tree,
 };
 use nsh_core::{
     element::{KeyOptions, KeyScope, Spawned},
@@ -2041,7 +2041,7 @@ pub fn shell() -> impl IntoElement {
         .bg(move || theme().background)
         .text_color(move || theme().foreground)
         .child(
-            title_bar().child(
+            ui::window_title_bar(
                 view()
                     .flex_1()
                     .h(px(36.0))
