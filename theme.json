@@ -23,7 +23,13 @@
       "input": "oklch(0.905 0.006 85)",
       "ring": "oklch(0.62 0.09 250)",
       "code": "oklch(0.958 0.006 85)",
-      "quote": "oklch(0.5 0.012 70)"
+      "quote": "oklch(0.5 0.012 70)",
+      "sidebar": "oklch(0.962 0.005 85)",
+      "sidebar-track": "oklch(0.928 0.006 85)",
+      "sidebar-pill": "oklch(0.992 0.002 85)",
+      "sidebar-input": "oklch(0.932 0.005 85)",
+      "sidebar-hover": "oklch(0.938 0.006 85)",
+      "sidebar-active": "oklch(0.918 0.007 85)"
     },
     "dark": {
       "background": "oklch(0.205 0.006 70)",
@@ -44,7 +50,13 @@
       "input": "oklch(0.32 0.006 70)",
       "ring": "oklch(0.6 0.09 250)",
       "code": "oklch(0.25 0.006 70)",
-      "quote": "oklch(0.7 0.01 80)"
+      "quote": "oklch(0.7 0.01 80)",
+      "sidebar": "oklch(0.182 0.006 70)",
+      "sidebar-track": "oklch(0.228 0.006 70)",
+      "sidebar-pill": "oklch(0.278 0.006 70)",
+      "sidebar-input": "oklch(0.232 0.006 70)",
+      "sidebar-hover": "oklch(0.238 0.007 70)",
+      "sidebar-active": "oklch(0.268 0.008 70)"
     }
   }
 }

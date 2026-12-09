@@ -467,10 +467,7 @@ const LABEL_WIDTH: f32 = 76.0;
 /// Maximum number of `#tag` pills shown inline in the collapsed meta strip.
 const MAX_STRIP_TAGS: usize = 5;
 
-fn clear_color() -> AdaptiveColor {
-    let clear = Hsla::from(rgba(0));
-    AdaptiveColor { light: clear, dark: clear }
-}
+use ui::clear_color;
 
 fn adaptive_rgba(light: u32, dark: u32) -> AdaptiveColor {
     AdaptiveColor { light: Hsla::from(rgba(light)), dark: Hsla::from(rgba(dark)) }
@@ -506,19 +503,19 @@ fn short_date(raw: &str) -> String {
     }
 }
 
-/// A compact bordered search input for the sidebar Posts filter.
-fn filter_field() -> nsh_base::Input {
+/// Soft filled borderless search input nested inside the Posts filter pill.
+fn filter_field(focused: Signal<bool>) -> nsh_base::Input {
     input()
         .submit_behavior(SubmitBehavior::Submit)
         .flex_1()
         .min_w(px(0.0))
-        .h(px(28.0))
-        .px_2()
-        .text_sm()
-        .rounded(move || theme().radius)
-        .border_1()
-        .border_color(move || theme().border)
-        .bg(move || theme().background)
+        .h(px(26.0))
+        .px(px(2.0))
+        .text_xs()
+        .border_color(clear_color())
+        .bg(clear_color())
+        .on_focus(move || focused.set(true))
+        .on_blur(move || focused.set(false))
 }
 
 /// Borderless hero title input at the top of the page.
@@ -1200,29 +1197,36 @@ fn fields(ctx: &Ctx, site: Option<&Site>, generation: u64) -> AnyElement {
         .into_element()
 }
 
+/// Precomputed sidebar metadata for one post row.
+#[derive(Clone, Default, PartialEq, Eq)]
+struct PostMeta {
+    date: SharedString,
+    draft: bool,
+    tags: SharedString,
+}
+
 /// The posts list of the sidebar, filtered by what is typed over it.
 pub(super) fn posts_list(ctx: &Ctx) -> impl Fn() -> AnyElement + 'static {
     let ctx = ctx.clone();
     move || {
-        let (posts, filter, site) = (ctx.posts, ctx.post_filter, ctx.site);
-        // Pre-format each post's subtitle once per scan so row rendering is O(1).
-        let details = computed(move || {
+        let (posts, filter, site, selected) = (ctx.posts, ctx.post_filter, ctx.site, ctx.post_selected);
+        let filter_focused = signal(false);
+        // Pre-format each post's metadata once per scan so row rendering is O(1).
+        let meta = computed(move || {
             posts.with(|list| {
                 list.iter()
                     .map(|p| {
-                        let mut parts = Vec::new();
-                        if !p.date.is_empty() {
-                            parts.push(p.date.clone());
-                        }
-                        if p.draft {
-                            parts.push("draft".to_owned());
-                        }
-                        if !p.tags.is_empty() {
-                            parts.push(p.tags.iter().map(|t| format!("#{t}")).collect::<Vec<_>>().join(" "));
-                        }
-                        (SharedString::from(format!("post:{}", p.path.display())), SharedString::from(parts.join(" · ")))
+                        let tags = if p.tags.is_empty() {
+                            SharedString::default()
+                        } else {
+                            SharedString::from(p.tags.iter().map(|t| format!("#{t}")).collect::<Vec<_>>().join(" "))
+                        };
+                        (
+                            SharedString::from(format!("post:{}", p.path.display())),
+                            PostMeta { date: SharedString::from(p.date.clone()), draft: p.draft, tags },
+                        )
                     })
-                    .collect::<HashMap<SharedString, SharedString>>()
+                    .collect::<HashMap<SharedString, PostMeta>>()
             })
         });
         // Filter once per query/post change; shared by the tree and empty state.
@@ -1236,11 +1240,51 @@ pub(super) fn posts_list(ctx: &Ctx) -> impl Fn() -> AnyElement + 'static {
             })
         });
         let render = move |entry: &TreeEntry| {
-            let detail = details.with_untracked(|map| map.get(&entry.id).cloned().unwrap_or_default());
-            view()
-                .gap_0p5()
-                .child(text(entry.label.clone()).text_sm().truncate())
-                .child(text(detail).text_xs().truncate().text_color(move || theme().muted_foreground))
+            let info = meta.with_untracked(|map| map.get(&entry.id).cloned().unwrap_or_default());
+            let id = entry.id.clone();
+            let is_active = move || selected.with(|s| s.as_ref() == Some(&id));
+            let mut row_view = view().gap(px(2.0)).min_w(px(0.0)).child(
+                text(entry.label.clone())
+                    .text_size(Points(13.0))
+                    .truncate()
+                    .app_class(move || SharedString::from(if is_active() { "font-medium" } else { "font-normal" })),
+            );
+            if !info.date.is_empty() || info.draft || !info.tags.is_empty() {
+                let mut sub = view().flex_row().items_center().gap(px(7.0)).min_w(px(0.0));
+                if !info.date.is_empty() {
+                    sub = sub.child(
+                        text(info.date)
+                            .text_xs()
+                            .app_class("font-mono")
+                            .flex_shrink_0()
+                            .text_color(move || theme().muted_foreground),
+                    );
+                }
+                if info.draft {
+                    sub = sub.child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(4.0))
+                            .flex_shrink_0()
+                            .child(view().w(px(6.0)).h(px(6.0)).flex_shrink_0().rounded(px(3.0)).bg(draft_dot))
+                            .child(text("Draft").text_xs().text_color(move || theme().muted_foreground)),
+                    );
+                }
+                if !info.tags.is_empty() {
+                    sub = sub.child(
+                        text(info.tags)
+                            .text_xs()
+                            .truncate()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .text_color(move || theme().muted_foreground)
+                            .opacity(0.75),
+                    );
+                }
+                row_view = row_view.child(sub);
+            }
+            row_view
         };
         let open = ctx.clone();
         let on_filter = ctx.clone();
@@ -1252,18 +1296,51 @@ pub(super) fn posts_list(ctx: &Ctx) -> impl Fn() -> AnyElement + 'static {
         });
         view()
             .flex_1()
+            .min_h(px(0.0))
             .child(
-                view().px_2().pt_2().pb_1().child(
-                    filter_field()
-                        .default_value(filter.get_untracked())
-                        .placeholder("Filter: words, #tag, draft")
-                        .test_id("posts-filter")
-                        .on_change(move |v: &str| on_filter.post_filter.set(v.to_owned()))
-                        .on_submit(move |_: &str| {
-                            if let Some(api) = on_filter.posts_ref.api::<TreeApi>() {
-                                api.focus();
-                            }
-                        }),
+                view().px_3().pb_2().child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .h(px(28.0))
+                        .px_2()
+                        .rounded(px(6.0))
+                        .border_1()
+                        .border_color(move || if filter_focused.get() { theme().ring } else { clear_color() })
+                        .bg(ui::sidebar_input)
+                        .child(
+                            filter_field(filter_focused)
+                                .value(move || filter.get())
+                                .placeholder("Filter posts…")
+                                .test_id("posts-filter")
+                                .on_change(move |v: &str| on_filter.post_filter.set(v.to_owned()))
+                                .on_submit(move |_: &str| {
+                                    if let Some(api) = on_filter.posts_ref.api::<TreeApi>() {
+                                        api.focus();
+                                    }
+                                }),
+                        )
+                        .child(when(
+                            move || !filter.with(String::is_empty),
+                            move || {
+                                button()
+                                    .on_press(move || filter.set(String::new()))
+                                    .test_id("posts-filter-clear")
+                                    .accessibility_label(Some(SharedString::from("Clear filter")))
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_center()
+                                    .flex_shrink_0()
+                                    .w(px(18.0))
+                                    .h(px(18.0))
+                                    .rounded(px(4.0))
+                                    .hover(|s| s.bg(ui::sidebar_hover()))
+                                    .active(|s| s.opacity(0.75))
+                                    .focus_visible(|s| s.border_color(theme().ring))
+                                    .child(text("×").text_xs().text_color(move || theme().muted_foreground))
+                            },
+                        )),
                 ),
             )
             .child(when(
@@ -1271,25 +1348,27 @@ pub(super) fn posts_list(ctx: &Ctx) -> impl Fn() -> AnyElement + 'static {
                 move || {
                     text(move || empty_message.get().unwrap_or_default())
                         .text_xs()
-                        .px_3()
-                        .py_2()
+                        .px_5()
+                        .py_3()
                         .text_color(move || theme().muted_foreground)
                 },
             ))
             .child(
                 tree()
                     .items(move || filtered_items.get())
+                    .selected(move || selected.get())
+                    .on_selected_change(move |id: &SharedString| selected.set(Some(id.clone())))
                     .on_action(move |id: &SharedString| {
                         if let Some(path) = id.strip_prefix("post:") {
                             open.open_path(PathBuf::from(path));
                         }
                     })
-                    .item_class("h-11 px-2 rounded-md justify-center selected:bg-accent focus-visible:ring-1 focus-visible:ring-ring")
+                    .item_class("h-12 px-2.5 rounded-md justify-center hover:bg-(--sidebar-hover) selected:bg-(--sidebar-active) focus-visible:ring-1 focus-visible:ring-ring")
                     .render_item(render)
                     .accessibility_label("Posts")
                     .component_ref(&ctx.posts_ref)
                     .test_id("posts")
-                    .list_class("p-1")
+                    .list_class("px-3 pb-3 gap-0.5")
                     .flex_1(),
             )
             .into_element()

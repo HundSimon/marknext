@@ -319,3 +319,67 @@ fn keyboard_shortcuts_dialog_filters_and_fits_compact_viewport() {
     app.press("id:shortcuts:close").unwrap();
     app.wait_for_gone("Keyboard Shortcuts", Duration::from_secs(2)).unwrap();
 }
+
+#[test]
+fn full_height_sidebar_aligns_segmented_tabs_and_posts_filter() {
+    let dir = TempDir::new("sidebar-redesign");
+    let site = dir.path().join("site");
+    let posts = site.join("content/posts");
+    std::fs::create_dir_all(&posts).unwrap();
+    std::fs::write(site.join("hugo.toml"), "title = 'Journal'\n").unwrap();
+    let hello = posts.join("hello.md");
+    std::fs::write(&hello, "---\ntitle: Hello Draft\ndate: 2026-01-02\ndraft: true\ntags: [rust]\n---\n\nFirst words.\n").unwrap();
+    std::fs::write(posts.join("older.md"), "---\ntitle: Older Post\ndate: 2025-05-06\ntags: [go]\n---\n\nSecond words.\n").unwrap();
+
+    let args = startup::Args { file: Some(hello), help: false, config_dir: None };
+    let mut app = crate::start_headless(args, dir.path().join("data"), true);
+    app.wait_for("Ready").unwrap();
+
+    // Open the Posts sidebar via command palette.
+    app.press_key("ctrl+shift+p").unwrap();
+    app.wait_for("Show All Commands").unwrap();
+    app.type_text("id:palette", "Show Posts").unwrap();
+    app.settle();
+    app.press_key("enter").unwrap();
+    assert!(until(&mut app, Duration::from_secs(3), |a| shows(a, "Older Post")), "{:?}", app.screen().texts());
+
+    // Sidebar runs full-height from the very top edge, beside the editor title bar.
+    let sidebar = app.screen().layout("id:sidebar").unwrap().expect("Sidebar lays out");
+    let title = app.screen().layout("id:title").unwrap().expect("Editor title lays out");
+    assert!(sidebar.bounds.origin.y.0 <= 0.5, "Expected full-height sidebar starting at top edge: {sidebar:?}");
+    assert!(
+        title.bounds.origin.x.0 >= sidebar.bounds.origin.x.0 + sidebar.bounds.size.width.0 - 0.5,
+        "Expected editor title beside full-height sidebar: sidebar={sidebar:?}, title={title:?}"
+    );
+
+    // Three equal-width recessed segmented tabs sit side-by-side with comfortable left inset.
+    let files_tab = app.screen().layout("id:sidebar-files").unwrap().expect("Files tab lays out");
+    let outline_tab = app.screen().layout("id:sidebar-outline").unwrap().expect("Outline tab lays out");
+    let posts_tab = app.screen().layout("id:sidebar-posts").unwrap().expect("Posts tab lays out");
+    assert!(files_tab.bounds.origin.x.0 >= 12.0, "Files tab should have comfortable left margin: {files_tab:?}");
+    assert!((files_tab.bounds.origin.y.0 - posts_tab.bounds.origin.y.0).abs() <= 0.5, "Tabs should share one row");
+    assert!((files_tab.bounds.size.width.0 - outline_tab.bounds.size.width.0).abs() <= 2.0, "Tabs should share width");
+    assert!((outline_tab.bounds.size.width.0 - posts_tab.bounds.size.width.0).abs() <= 2.0, "Tabs should share width");
+
+    // Filter pill aligns beneath the tabs, filters live, and clears cleanly via its clear button.
+    let filter = app.screen().layout("id:posts-filter").unwrap().expect("Posts filter lays out");
+    assert!(filter.bounds.origin.x.0 >= 12.0, "Filter input should respect left margin: {filter:?}");
+    assert!(
+        filter.bounds.origin.y.0 >= posts_tab.bounds.origin.y.0 + posts_tab.bounds.size.height.0,
+        "Filter should sit below segmented tabs: tab={posts_tab:?}, filter={filter:?}"
+    );
+    assert!(shows(&app, "2026-01-02"), "{:?}", app.screen().texts());
+    assert!(shows(&app, "Draft"), "{:?}", app.screen().texts());
+    assert_eq!(app.screen().count("id:posts-filter-clear"), Ok(0));
+
+    app.type_text("id:posts-filter", "Older").unwrap();
+    app.settle();
+    assert!(shows(&app, "Older Post"), "{:?}", app.screen().texts());
+    assert!(!shows(&app, "Hello Draft"), "{:?}", app.screen().texts());
+    assert_eq!(app.screen().count("id:posts-filter-clear"), Ok(1));
+
+    app.press("id:posts-filter-clear").unwrap();
+    app.settle();
+    assert!(shows(&app, "Hello Draft"), "{:?}", app.screen().texts());
+    assert_eq!(app.screen().count("id:posts-filter-clear"), Ok(0));
+}

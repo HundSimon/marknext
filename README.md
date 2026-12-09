@@ -5,10 +5,11 @@ A minimal, native WYSIWYG Markdown editor written in Rust on [nsh](https://githu
 Marknext combines Typora's distraction-free writing experience with VS Code's keyboard-first workflow and first-class interoperability with Git and command-line coding agents. There is no Electron, no embedded browser, and no JavaScript runtime — and Marknext holds no API keys and makes no network requests of its own.
 
 ```text
-┌ title bar: file name, unsaved indicator ──────────────────────────────────────────────────────┐
-│ sidebar (hidden)        │ centered document column (WYSIWYG or source) │ agent panel (hidden) │
-│ files / outline / posts │ live syntax hint & word count / reading time │ multi-tab native PTY │
-└─────────────────────────┴──────────────────────────────────────────────┴──────────────────────┘
+┌ sidebar (hidden)        ┬ title bar: file name, unsaved indicator ─────┬ agent panel (hidden) ┐
+│ files / outline / posts │ centered document column (WYSIWYG or source) │ multi-tab native PTY │
+├─────────────────────────┴──────────────────────────────────────────────┴──────────────────────┤
+│ status bar: messages, live syntax hint, word count / reading time                             │
+└───────────────────────────────────────────────────────────────────────────────────────────────┘
   Overlays: command palette, quick open, heading jump, search, settings, inline AI preview
 ```
 

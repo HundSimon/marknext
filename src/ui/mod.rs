@@ -5,7 +5,11 @@
 use std::collections::BTreeMap;
 
 use nsh_base::{ButtonElement, TooltipElement, button, rich_editor::view::RichEditorClasses, theme, tokens_of, tooltip};
-use nsh_core::{element::desktop::current_window, prelude::*};
+use nsh_core::{
+    color::{Hsla, rgba},
+    element::{AdaptiveColor, desktop::current_window},
+    prelude::*,
+};
 
 use crate::commands;
 
@@ -28,28 +32,96 @@ pub fn column_step(width: f32, steps: f32) -> f32 {
     (width + steps * COLUMN_STEP).clamp(COLUMN_MIN, COLUMN_MAX)
 }
 
-/// The window's own title bar holding `content`: a row as tall as the
-/// window's title bar area that moves the window when dragged, padded
-/// clear of the window controls at each edge.
+/// The document pane's title bar holding `content`: a row at least as tall as
+/// the window's title bar area that moves the window when dragged, padded
+/// clear of native window controls only on edges where no full-height side
+/// pane sits beside it.
 ///
 /// It stands in for nsh-base's `title_bar()`, which works its padding out
 /// from the window's width as the window state reports it. The engine
 /// holds that report back until a resize settles (150 ms), so while the
 /// window grew the stale width turned into right padding and the title
-/// stayed centred on the old width until the drag stopped. This bar spans
-/// the whole window, so the controls' widths are its padding as they are.
-pub fn window_title_bar(content: impl IntoElement) -> impl IntoElement {
+/// stayed centred on the old width until the drag stopped.
+pub fn pane_title_bar(
+    pad_left: impl Fn() -> bool + 'static,
+    pad_right: impl Fn() -> bool + 'static,
+    content: impl IntoElement,
+) -> impl IntoElement {
     let window = current_window();
     let area = computed(move || window.title_bar());
     view()
         .flex_row()
         .items_center()
         .flex_shrink(0.0)
-        .min_h(move || Length::from(area.get().top))
-        .pl(move || Length::from(area.get().left))
-        .pr(move || Length::from(area.get().right))
+        .min_h(move || Length::from(area.get().top.max(Points(36.0))))
+        .pl(move || Length::from(if pad_left() { area.get().left } else { Points(0.0) }))
+        .pr(move || Length::from(if pad_right() { area.get().right } else { Points(0.0) }))
         .window_drag(true)
         .child(content)
+}
+
+/// Top header of the full-height sidebar: draggable window chrome that clears
+/// leading window controls (such as macOS traffic lights) when present, and
+/// settles with calm top breathing room otherwise.
+pub fn sidebar_top_bar(content: impl IntoElement) -> impl IntoElement {
+    let window = current_window();
+    let area = computed(move || window.title_bar());
+    view()
+        .flex_shrink(0.0)
+        .px_3()
+        .pt(move || {
+            let a = area.get();
+            Length::from(if a.left > Points(0.0) { a.top.max(Points(36.0)) } else { Points(10.0) })
+        })
+        .pb_2()
+        .window_drag(true)
+        .child(content)
+}
+
+/// Top drag clearance for a full-height trailing pane so its content never
+/// sits under right-aligned window controls (Windows and Linux CSD).
+pub fn trailing_title_bar_clearance() -> impl IntoElement {
+    let window = current_window();
+    let area = computed(move || window.title_bar());
+    view()
+        .w_full()
+        .flex_shrink(0.0)
+        .h(move || {
+            let a = area.get();
+            Length::from(if a.right > Points(0.0) { a.top } else { Points(0.0) })
+        })
+        .window_drag(true)
+}
+
+/// Fully transparent adaptive color for borderless resting controls.
+pub fn clear_color() -> AdaptiveColor {
+    let clear = Hsla::from(rgba(0));
+    AdaptiveColor { light: clear, dark: clear }
+}
+
+fn adaptive_rgba(light: u32, dark: u32) -> AdaptiveColor {
+    AdaptiveColor { light: Hsla::from(rgba(light)), dark: Hsla::from(rgba(dark)) }
+}
+
+/// Sidebar surface colors matching `theme.json`'s `--sidebar*` OKLCH tokens.
+pub fn sidebar_surface() -> AdaptiveColor {
+    adaptive_rgba(0xf4f2efff, 0x14120fff)
+}
+
+pub fn sidebar_track() -> AdaptiveColor {
+    adaptive_rgba(0xe9e7e3ff, 0x1e1c19ff)
+}
+
+pub fn sidebar_pill() -> AdaptiveColor {
+    adaptive_rgba(0xfdfcfbff, 0x2a2825ff)
+}
+
+pub fn sidebar_input() -> AdaptiveColor {
+    adaptive_rgba(0xeae8e5ff, 0x1f1d1aff)
+}
+
+pub fn sidebar_hover() -> AdaptiveColor {
+    adaptive_rgba(0xeceae6ff, 0x211e1bff)
 }
 
 /// The agent panel's text size, in points, until it is changed; the
@@ -215,32 +287,55 @@ pub fn quiet_button(
         .child(text(label).text_xs().text_color(move || theme().muted_foreground))
 }
 
-/// A quiet tab button with a bottom primary indicator while active.
-pub fn tab_button(
+/// A recessed segmented track tuned for the full-height sidebar surface.
+pub fn sidebar_segmented_track() -> View {
+    view()
+        .flex_row()
+        .items_center()
+        .w_full()
+        .gap(px(2.0))
+        .p(px(2.0))
+        .rounded(move || theme().radius)
+        .bg(sidebar_track)
+}
+
+/// One equal-width tab inside a [`sidebar_segmented_track`]; lifts cleanly on
+/// the warm neutral palette without high-chroma underlines.
+pub fn sidebar_segmented_tab(
     label: impl Into<SharedString>,
     id: impl AsRef<str>,
     active: impl Fn() -> bool + Clone + 'static,
     on_press: impl Fn() + 'static,
 ) -> ButtonElement {
     let label: SharedString = label.into();
-    let (selected, line, fg) = (active.clone(), active.clone(), active);
+    let (selected, fill, edge, fg, weight) = (active.clone(), active.clone(), active.clone(), active.clone(), active);
     button()
         .on_press(on_press)
         .selected(move || selected())
         .role(Some(AccessibilityRole::Tab))
         .test_id(id.as_ref())
         .accessibility_label(Some(label.clone()))
+        .flex_1()
+        .min_w(px(0.0))
         .flex_row()
         .items_center()
         .justify_center()
-        .h(px(28.0))
+        .h(px(26.0))
         .px_2()
-        .border_b(move || if line() { px(2.0) } else { px(0.0) })
-        .border_color(move || theme().primary)
-        .hover(|s| s.bg(theme().accent))
+        .rounded(px(6.0))
+        .bg(move || if fill() { sidebar_pill() } else { clear_color() })
+        .border_1()
+        .border_color(move || if edge() { theme().border } else { clear_color() })
+        .hover(|s| s.bg(sidebar_hover()))
         .active(|s| s.opacity(0.8))
         .focus_visible(|s| s.border_color(theme().ring))
-        .child(text(label).text_xs().text_color(move || if fg() { theme().foreground } else { theme().muted_foreground }))
+        .child(
+            text(label)
+                .text_xs()
+                .truncate()
+                .app_class(move || SharedString::from(if weight() { "font-medium" } else { "font-normal" }))
+                .text_color(move || if fg() { theme().foreground } else { theme().muted_foreground }),
+        )
 }
 
 /// A calm bordered card that groups related rows on a popover surface.
@@ -487,4 +582,14 @@ pub fn shortcut_tooltip(
         .border_color(move || theme().border)
         .bg(move || theme().popover)
         .child(content)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn theme_json_parses_cleanly() {
+        tokens_of(Some(THEME)).expect("theme.json should parse");
+    }
 }

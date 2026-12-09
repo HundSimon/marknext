@@ -334,6 +334,7 @@ impl Panel {
             .flex_1()
             .border_l_1()
             .border_color(move || theme().border)
+            .child(ui::trailing_title_bar_clearance())
             .child(when(several, strip))
             .child(view().flex_1().grid().grid_cols(1).grid_rows(1).p_1().child(terminals))
     }

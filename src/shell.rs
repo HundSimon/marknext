@@ -189,6 +189,8 @@ struct Ctx {
     collapsed: Signal<Vec<SharedString>>,
     /// The file tree's selected row.
     tree_selected: Signal<Option<SharedString>>,
+    /// The posts list's selected row (`post:<absolute-path>`).
+    post_selected: Signal<Option<SharedString>>,
     files_ref: ComponentRef<nsh_base::Tree>,
     outline_ref: ComponentRef<nsh_base::Tree>,
     find: FindBar,
@@ -425,9 +427,15 @@ impl Ctx {
         Some(path.strip_prefix(self.workspace.get_untracked()?).ok()?.to_path_buf())
     }
 
-    /// Selects the document's file in the tree.
+    /// Selects the document's file in the file tree and posts list.
     fn select_in_tree(&self) {
         self.tree_selected.set(self.relative_file().map(|p| SharedString::from(p.to_string_lossy().into_owned())));
+        let post_id = self
+            .document
+            .path()
+            .and_then(|p| std::path::absolute(p).ok())
+            .map(|p| SharedString::from(format!("post:{}", p.display())));
+        self.post_selected.set(post_id);
     }
 
     fn open_folder(&self, dir: PathBuf) {
@@ -992,6 +1000,7 @@ impl Ctx {
         if let Err(e) = self.document.replace(None, "") {
             self.say(e);
         }
+        self.select_in_tree();
         self.refresh();
         self.focus_document();
     }
@@ -1539,6 +1548,7 @@ pub fn shell() -> impl IntoElement {
         expanded: signal(Vec::new()),
         collapsed: signal(Vec::new()),
         tree_selected: signal(None),
+        post_selected: signal(None),
         files_ref: component_ref::<nsh_base::Tree>(),
         outline_ref: component_ref::<nsh_base::Tree>(),
         find: FindBar {
@@ -2204,12 +2214,12 @@ pub fn shell() -> impl IntoElement {
         view()
             .flex_row()
             .items_center()
-            .gap_1()
+            .gap(px(5.0))
             .pl(px(entry.depth as f32 * 14.0))
             .child(chevron)
-            .child(text(entry.label.clone()).text_sm().truncate())
+            .child(text(entry.label.clone()).text_size(Points(13.0)).truncate())
     };
-    let row_class = "group h-7 px-2 rounded-md justify-center hover:bg-accent selected:bg-accent focus-visible:ring-1 focus-visible:ring-ring";
+    let row_class = "group h-8 px-2.5 rounded-md justify-center hover:bg-(--sidebar-hover) selected:bg-(--sidebar-active) focus-visible:ring-1 focus-visible:ring-ring";
     let files_tree = {
         let ctx = ctx.clone();
         move || {
@@ -2237,13 +2247,14 @@ pub fn shell() -> impl IntoElement {
             });
             view()
                 .flex_1()
+                .min_h(px(0.0))
                 .child(when(
                     move || empty_message.with(Option::is_some),
                     move || {
                         text(move || empty_message.get().unwrap_or_default())
                             .text_xs()
-                            .px_3()
-                            .py_2()
+                            .px_5()
+                            .py_3()
                             .text_color(move || theme().muted_foreground)
                     },
                 ))
@@ -2266,7 +2277,7 @@ pub fn shell() -> impl IntoElement {
                         .accessibility_label("Files")
                         .component_ref(&ctx.files_ref)
                         .test_id("files")
-                        .list_class("p-1")
+                        .list_class("px-3 pb-3 gap-0.5")
                         .flex_1(),
                 )
                 .into_element()
@@ -2308,9 +2319,10 @@ pub fn shell() -> impl IntoElement {
             let (go, act) = (ctx.clone(), ctx.clone());
             view()
                 .flex_1()
+                .min_h(px(0.0))
                 .child(when(
                     move || outline.with(Vec::is_empty),
-                    move || text("No headings").text_xs().px_3().py_2().text_color(move || theme().muted_foreground),
+                    move || text("No headings").text_xs().px_5().py_3().text_color(move || theme().muted_foreground),
                 ))
                 .child(
                     tree()
@@ -2340,7 +2352,7 @@ pub fn shell() -> impl IntoElement {
                         .accessibility_label("Outline")
                         .component_ref(&ctx.outline_ref)
                         .test_id("outline")
-                        .list_class("p-1")
+                        .list_class("px-3 pb-3 gap-0.5")
                         .flex_1(),
                 )
                 .into_element()
@@ -2359,7 +2371,7 @@ pub fn shell() -> impl IntoElement {
             move |label: &'static str, what: Sidebar, cmd_id: &'static str| {
                 let run_ctx = ctx.clone();
                 let key = ctx.shortcut(cmd_id);
-                ui::tab_button(
+                ui::sidebar_segmented_tab(
                     label,
                     format!("sidebar-{}", what.name()),
                     move || shown.get() == Some(what),
@@ -2368,32 +2380,25 @@ pub fn shell() -> impl IntoElement {
                 .tooltip(ui::shortcut_tooltip(format!("Show {label}"), key, ctx.shortcut_hints))
             }
         };
+        let site = ctx.site;
         view()
             .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
             .element_ref(&area)
+            .test_id("sidebar")
+            .bg(ui::sidebar_surface)
             .border_r_1()
             .border_color(move || theme().border)
-            .child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .px_2()
-                    .gap_1()
-                    .border_b_1()
-                    .border_color(move || theme().border)
+            .child(ui::sidebar_top_bar(dynamic(move || {
+                let mut track = ui::sidebar_segmented_track()
                     .child(tab("Files", Sidebar::Files, "view::ShowFiles"))
-                    .child(tab("Outline", Sidebar::Outline, "view::ShowOutline"))
-                    .child(when(
-                        {
-                            let site = ctx.site;
-                            move || site.get().is_some()
-                        },
-                        {
-                            let tab = tab.clone();
-                            move || tab("Posts", Sidebar::Posts, "view::ShowPosts")
-                        },
-                    )),
-            )
+                    .child(tab("Outline", Sidebar::Outline, "view::ShowOutline"));
+                if site.get().is_some() {
+                    track = track.child(tab("Posts", Sidebar::Posts, "view::ShowPosts"));
+                }
+                track.into_element()
+            })))
             .child(dynamic(move || match shown.get() {
                 Some(Sidebar::Outline) => untracked(&outline_tree),
                 Some(Sidebar::Posts) => untracked(&posts_list),
@@ -2508,26 +2513,13 @@ pub fn shell() -> impl IntoElement {
         .bg(move || theme().background)
         .text_color(move || theme().foreground)
         .child(
-            ui::window_title_bar(
-                view()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .h(px(36.0))
-                    .px_3()
-                    .flex_row()
-                    .items_center()
-                    .justify_center()
-                    .child(text(title).test_id("title").text_sm().truncate().text_color(move || theme().muted_foreground)),
-            ),
-        )
-        .child(when(ctx.conflict, banner))
-        .child(
             h_resizable()
                 .flex_1()
+                .min_h(px(0.0))
                 .child(
                     resizable_panel()
-                        .size(px(250.0))
-                        .min_size(px(160.0))
+                        .size(px(268.0))
+                        .min_size(px(180.0))
                         .visible({
                             let sidebar = ctx.sidebar;
                             move || sidebar.get().is_some()
@@ -2535,19 +2527,46 @@ pub fn shell() -> impl IntoElement {
                         .child(sidebar_view),
                 )
                 .child(resizable_panel().child(
-                    view().flex_1().items_center().child(
-                        view()
-                            .flex_1()
-                            .w_full()
-                            .max_w({
-                                let width = ctx.column_width;
-                                move || px(width.get())
-                            })
-                            .px_8()
-                            .child(when(ctx.find.open, find_bar))
-                            .child(document_view)
-                            .child(dynamic(preview)),
-                    ),
+                    view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .min_h(px(0.0))
+                        .child(ui::pane_title_bar(
+                            {
+                                let sidebar = ctx.sidebar;
+                                move || sidebar.get().is_none()
+                            },
+                            {
+                                let panel_shown = ctx.panel_shown;
+                                move || !panel_shown.get()
+                            },
+                            view()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .h(px(36.0))
+                                .px_3()
+                                .flex_row()
+                                .items_center()
+                                .justify_center()
+                                .child(text(title).test_id("title").text_sm().truncate().text_color(move || theme().muted_foreground)),
+                        ))
+                        .child(when(ctx.conflict, banner))
+                        .child(
+                            view().flex_1().min_h(px(0.0)).items_center().child(
+                                view()
+                                    .flex_1()
+                                    .min_h(px(0.0))
+                                    .w_full()
+                                    .max_w({
+                                        let width = ctx.column_width;
+                                        move || px(width.get())
+                                    })
+                                    .px_8()
+                                    .child(when(ctx.find.open, find_bar))
+                                    .child(document_view)
+                                    .child(dynamic(preview)),
+                            ),
+                        ),
                 ))
                 .child(
                     resizable_panel()
