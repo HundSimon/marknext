@@ -160,37 +160,51 @@ impl Panel {
 
     pub fn view(&self) -> impl IntoElement {
         let active = self.active;
-        let tab_bar = {
+        // With one program the strip would only repeat its name (the
+        // program's own banner says it, and its screen says when it
+        // ended), so it shows from the second tab on.
+        let strip = {
             let panel = self.clone();
-            each(
-                self.items,
-                |item: &Item| item.id,
-                move |item, _| {
-                    let id = item.get_untracked().id;
-                    let state = panel.session(id).map(|s| s.state);
-                    let label = move || {
-                        let item = item.get();
-                        match state.map(|s| s.get()) {
-                            Some(State::Exited(_)) => format!("{} (ended)", item.name),
-                            _ => item.name,
-                        }
-                    };
-                    let shown = move || active.get() == Some(id);
-                    let panel = panel.clone();
-                    view()
-                        .px_3()
-                        .h(px(28.0))
-                        .justify_center()
-                        .border_b(move || if shown() { px(2.0) } else { px(0.0) })
-                        .border_color(move || theme().primary)
-                        .on_press(move |_: &PressEvent| {
-                            panel.active.set(Some(id));
-                            panel.focus();
-                        })
-                        .child(text(label).text_xs().text_color(move || if shown() { theme().foreground } else { theme().muted_foreground }))
-                }
-            )
+            move || {
+                let panel = panel.clone();
+                let tab_bar = each(
+                    panel.items,
+                    |item: &Item| item.id,
+                    move |item, _| {
+                        let id = item.get_untracked().id;
+                        let state = panel.session(id).map(|s| s.state);
+                        let label = move || {
+                            let item = item.get();
+                            match state.map(|s| s.get()) {
+                                Some(State::Exited(_)) => format!("{} (ended)", item.name),
+                                _ => item.name,
+                            }
+                        };
+                        let shown = move || active.get() == Some(id);
+                        let panel = panel.clone();
+                        view()
+                            .px_3()
+                            .h(px(28.0))
+                            .justify_center()
+                            .border_b(move || if shown() { px(2.0) } else { px(0.0) })
+                            .border_color(move || theme().primary)
+                            .on_press(move |_: &PressEvent| {
+                                panel.active.set(Some(id));
+                                panel.focus();
+                            })
+                            .child(text(label).text_xs().text_color(move || if shown() { theme().foreground } else { theme().muted_foreground }))
+                    }
+                );
+                view()
+                    .flex_row()
+                    .items_center()
+                    .border_b_1()
+                    .border_color(move || theme().border)
+                    .child(tab_bar)
+            }
         };
+        let items = self.items;
+        let several = move || items.with(|items| items.len() > 1);
         let terminals = {
             let panel = self.clone();
             each(
@@ -218,14 +232,7 @@ impl Panel {
             .flex_1()
             .border_l_1()
             .border_color(move || theme().border)
-            .child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .border_b_1()
-                    .border_color(move || theme().border)
-                    .child(tab_bar),
-            )
+            .child(when(several, strip))
             .child(view().flex_1().grid().grid_cols(1).grid_rows(1).p_1().child(terminals))
     }
 }
