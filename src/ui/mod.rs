@@ -60,19 +60,30 @@ pub fn pane_title_bar(
         .child(content)
 }
 
-/// Top header of the full-height sidebar: reserves a calm top window-drag band
-/// matching the title bar height (and clearing leading window controls such as
-/// macOS traffic lights) above the segmented switcher.
+/// Top header of the full-height sidebar. Where no window controls sit on the
+/// leading edge (Windows, Linux), `content` takes the title bar row itself,
+/// centred on the same line as the document pane's title. Where they do
+/// (macOS traffic lights), it drops below them. The whole header drags the
+/// window.
 pub fn sidebar_top_bar(content: impl IntoElement) -> impl IntoElement {
     let window = current_window();
     let area = computed(move || window.title_bar());
+    let row = move || area.get().top.max(Points(36.0));
+    let clears_controls = move || area.get().left > Points(0.0);
     view()
         .flex_shrink(0.0)
         .px_4()
-        .pt(move || Length::from(area.get().top.max(Points(36.0))))
-        .pb_2()
+        .pb_1()
         .window_drag(true)
-        .child(content)
+        .child(
+            view()
+                .flex_col()
+                .justify_center()
+                .min_h(move || Length::from(if clears_controls() { Points(0.0) } else { row() }))
+                .pt(move || Length::from(if clears_controls() { row() } else { Points(0.0) }))
+                .pb(move || Length::from(if clears_controls() { Points(4.0) } else { Points(0.0) }))
+                .child(content),
+        )
 }
 
 /// Top drag clearance for a full-height trailing pane so its content never
