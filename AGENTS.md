@@ -14,6 +14,11 @@ These rules keep clean builds, incremental rebuilds, test runs, and disk usage f
   - Use `Clock::manual(...)` + `app.fast_forward(...)` instead of wall-clock sleeps for timer-driven behavior (autosave, watcher polls, search debounce).
   - Keep PTY tests deterministic: force `SHELL=/bin/sh` on Unix in the test harness and synchronize with explicit output handshakes rather than `sleep`.
 
+## Documentation
+
+- **Update `README.md` whenever new, special features are added (or notable existing ones change).** If your change adds a distinctive user-facing capability, workflow, agent/AI integration, configuration option, or platform feature, update the relevant section of `README.md` in the same change so the project overview stays accurate. Keep `README.md` concise and focused on user-visible highlights rather than internal refactors.
+- **Keep companion docs in sync** when affected: update `docs/KEYS.md` for new commands, default shortcuts, or editing/workspace behaviors, and `docs/INSTALL.md` for build, dependency, platform, or packaging changes.
+
 ## Fast Local Commands
 
 - Unit tests only (~0.6 s): `cargo test --locked --lib`
