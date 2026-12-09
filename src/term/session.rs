@@ -159,8 +159,8 @@ impl Session {
     }
 
     /// The view, with the emulator agents need. `palette` is what color
-    /// queries get.
-    pub fn view(&self, palette: Palette, test_id: String) -> impl IntoElement {
+    /// queries get; `text_size` is the font size in points.
+    pub fn view(&self, palette: Palette, text_size: Signal<f32>, test_id: String) -> impl IntoElement {
         let shared = self.shared.clone();
         provide_context(TerminalEmulatorFactory::new(move |size: TerminalSize, scrollback| {
             Box::new(AgentEmulator::new(size, scrollback, palette, shared.clone()))
@@ -170,6 +170,8 @@ impl Session {
             .component_ref(&self.terminal)
             .test_id(&test_id)
             .flex_1()
+            .font_size(move || Points(text_size.get()))
+            .line_height(move || Points(crate::ui::agent_line_height(text_size.get())))
             .on_resize(move |event: &nsh_base::TerminalEvent| {
                 if let nsh_base::TerminalEvent::Resize(cols, rows) = *event {
                     on_resize.resized(cols, rows);

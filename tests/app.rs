@@ -527,6 +527,23 @@ fn the_text_column_gets_wider_and_narrower() {
     assert!(shows(&app, "Text column:"), "{:?}", app.screen().texts());
 }
 
+#[test]
+fn the_agent_panel_text_gets_larger_and_smaller() {
+    let mut app = start();
+    app.press_key("ctrl+`").unwrap();
+    app.settle();
+    app.type_text("id:agent-terminal-1", "echo sized-$((1+1))\r").unwrap();
+    app.wait_for_within("sized-2", Duration::from_secs(10)).unwrap();
+    app.press_key("ctrl+alt+=").unwrap();
+    app.settle();
+    assert!(shows(&app, "Agent panel text: 14 points"), "{:?}", app.screen().texts());
+    // Back to the default, so the next run starts as this one did.
+    app.press_key("ctrl+alt+-").unwrap();
+    app.settle();
+    assert!(shows(&app, "Agent panel text: 13 points"), "{:?}", app.screen().texts());
+    assert!(shows(&app, "sized-2"), "{:?}", app.screen().texts());
+}
+
 /// Runs the real `claude -p` once. Needs claude signed in, so it only runs
 /// when asked: `cargo test --test app real_claude -- --ignored --nocapture`.
 #[test]

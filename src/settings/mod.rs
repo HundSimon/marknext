@@ -120,6 +120,8 @@ pub struct Session {
     pub sidebar: Option<String>,
     /// The text column's width in points, when it was changed.
     pub column_width: Option<u32>,
+    /// The agent panel's text size in points, when it was changed.
+    pub agent_text_size: Option<u32>,
 }
 
 impl Session {
@@ -134,6 +136,7 @@ impl Session {
             cursor: value.get("cursor").and_then(Value::as_u64).map(|c| c as usize),
             sidebar: value.get("sidebar").and_then(Value::as_str).map(str::to_owned),
             column_width: value.get("column_width").and_then(Value::as_u64).map(|w| w as u32),
+            agent_text_size: value.get("agent_text_size").and_then(Value::as_u64).map(|s| s as u32),
         }
     }
 
@@ -145,6 +148,7 @@ impl Session {
             "cursor": self.cursor,
             "sidebar": self.sidebar,
             "column_width": self.column_width,
+            "agent_text_size": self.agent_text_size,
         })
         .to_string()
     }
@@ -187,6 +191,7 @@ mod tests {
             cursor: Some(12),
             sidebar: Some("outline".into()),
             column_width: Some(1040),
+            agent_text_size: Some(16),
         };
         session.save(&file);
         assert_eq!(Session::load(&file), session);
