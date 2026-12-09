@@ -118,6 +118,8 @@ pub struct Session {
     pub cursor: Option<usize>,
     /// "files" or "outline"; `None` when it was hidden.
     pub sidebar: Option<String>,
+    /// The text column's width in points, when it was changed.
+    pub column_width: Option<u32>,
 }
 
 impl Session {
@@ -131,6 +133,7 @@ impl Session {
             file: path("file"),
             cursor: value.get("cursor").and_then(Value::as_u64).map(|c| c as usize),
             sidebar: value.get("sidebar").and_then(Value::as_str).map(str::to_owned),
+            column_width: value.get("column_width").and_then(Value::as_u64).map(|w| w as u32),
         }
     }
 
@@ -141,6 +144,7 @@ impl Session {
             "file": path(&self.file),
             "cursor": self.cursor,
             "sidebar": self.sidebar,
+            "column_width": self.column_width,
         })
         .to_string()
     }
@@ -182,6 +186,7 @@ mod tests {
             file: Some(PathBuf::from("/w/a.md")),
             cursor: Some(12),
             sidebar: Some("outline".into()),
+            column_width: Some(1040),
         };
         session.save(&file);
         assert_eq!(Session::load(&file), session);

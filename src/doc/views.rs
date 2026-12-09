@@ -81,9 +81,6 @@ pub fn resolve(src: &str, folder: Option<&Path>) -> String {
     }
 }
 
-/// The widest an image shows, in points: the text column's width.
-const MAX_WIDTH: f32 = 696.0;
-
 struct ImageView {
     folder: Folder,
 }
@@ -105,16 +102,21 @@ impl NodeView for ImageView {
                 }
             });
         }
+        // Its own size, narrowed to the text column's width (which can be
+        // changed) with its proportions kept.
         let size = move || match natural.get() {
-            Some((w, h)) if w > 0.0 && h > 0.0 => {
-                let width = w.min(MAX_WIDTH);
-                (width, h * width / w)
-            }
-            _ => (0.0, 0.0),
+            Some((w, h)) if w > 0.0 && h > 0.0 => (w, w / h),
+            _ => (0.0, 1.0),
         };
         let missing = format!("Image not found: {src}");
         view()
-            .child(image(url).label(alt).w(move || px(size().0)).h(move || px(size().1)))
+            .child(
+                image(url)
+                    .label(alt)
+                    .w(move || px(size().0))
+                    .max_w(relative(1.0))
+                    .aspect_ratio(move || size().1),
+            )
             .child(when(failed, move || {
                 text(missing.clone()).text_xs().px_2().py_1().text_color(move || nsh_base::theme().muted_foreground)
             }))

@@ -506,6 +506,24 @@ fn f8_turns_focus_mode_on_and_off() {
     assert!(shows(&app, "Focus mode is off"), "{:?}", app.screen().texts());
 }
 
+fn document_width(app: &Headless) -> f32 {
+    app.screen().layout("id:document").unwrap().expect("the document shows").bounds.size.width.0
+}
+
+#[test]
+fn the_text_column_gets_wider_and_narrower() {
+    let mut app = start();
+    app.type_text("id:document", "").unwrap();
+    app.press_key("ctrl+alt+[").unwrap();
+    app.settle();
+    let narrow = document_width(&app);
+    app.press_key("ctrl+alt+]").unwrap();
+    app.settle();
+    let wide = document_width(&app);
+    assert_eq!(wide - narrow, 80.0, "{:?}", app.screen().texts());
+    assert!(shows(&app, "Text column:"), "{:?}", app.screen().texts());
+}
+
 /// Runs the real `claude -p` once. Needs claude signed in, so it only runs
 /// when asked: `cargo test --test app real_claude -- --ignored --nocapture`.
 #[test]

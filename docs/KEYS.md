@@ -16,6 +16,7 @@ These work whether the document or the agent panel has the focus.
 | ctrl+` | Toggle the agent panel |
 | mod+shift+l | Toggle the sidebar |
 | mod+shift+e | Show the files in the sidebar |
+| mod+alt+], mod+alt+[ | Make the text column wider or narrower |
 | ctrl+shift+` | Start an agent in a new tab |
 | ctrl+pagedown, ctrl+pageup | Next and previous agent tab |
 | f6, shift+f6 | Move the focus between the sidebar, the document and the agent panel |

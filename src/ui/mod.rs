@@ -10,8 +10,18 @@ use nsh_core::prelude::*;
 /// The theme file, as `nsh.json` names it.
 pub const THEME: &str = include_str!("../../theme.json");
 
-/// The width of the text column, in points.
+/// The width of the text column, in points, until it is changed.
 pub const COLUMN_WIDTH: f32 = 760.0;
+/// The narrowest and widest the text column can be set to, and the step
+/// the Wider and Narrower commands take.
+pub const COLUMN_MIN: f32 = 480.0;
+pub const COLUMN_MAX: f32 = 2400.0;
+pub const COLUMN_STEP: f32 = 80.0;
+
+/// `width` moved by `steps` steps, kept between the narrowest and widest.
+pub fn column_step(width: f32, steps: f32) -> f32 {
+    (width + steps * COLUMN_STEP).clamp(COLUMN_MIN, COLUMN_MAX)
+}
 
 /// Sets the app's theme over nsh's default.
 pub fn install_theme() {

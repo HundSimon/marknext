@@ -159,6 +159,8 @@ struct Ctx {
     /// Its Markdown files, relative to it.
     files: Signal<Vec<PathBuf>>,
     sidebar: Signal<Option<Sidebar>>,
+    /// The text column's width, in points.
+    column_width: Signal<f32>,
     sidebar_focused: Signal<bool>,
     outline: Signal<Vec<Heading>>,
     /// The file tree's expanded folders.
@@ -222,12 +224,20 @@ impl Ctx {
             file: self.document.path().and_then(|p| std::path::absolute(p).ok()),
             cursor: Some(state.selection().from()),
             sidebar: self.sidebar.get_untracked().map(|s| s.name().to_owned()),
+            column_width: Some(self.column_width.get_untracked().round() as u32)
+                .filter(|w| *w as f32 != ui::COLUMN_WIDTH),
         };
         let json = session.to_json();
         if *self.remembered.borrow() != json {
             session.save(file);
             *self.remembered.borrow_mut() = json;
         }
+    }
+
+    fn set_column_width(&self, width: f32) {
+        self.column_width.set(width);
+        self.say(format!("Text column: {width:.0} points wide"));
+        self.remember();
     }
 
     fn open_palette(&self, mode: PaletteMode) {
@@ -1096,6 +1106,9 @@ impl Ctx {
             }
             "view::ShowFiles" => self.show_sidebar(Sidebar::Files),
             "view::ShowOutline" => self.show_sidebar(Sidebar::Outline),
+            "view::WiderColumn" => self.set_column_width(ui::column_step(self.column_width.get_untracked(), 1.0)),
+            "view::NarrowerColumn" => self.set_column_width(ui::column_step(self.column_width.get_untracked(), -1.0)),
+            "view::ResetColumn" => self.set_column_width(ui::COLUMN_WIDTH),
             "file::RevealSettings" => match settings::config_dir() {
                 Some(dir) => {
                     let _ = std::fs::create_dir_all(&dir);
@@ -1307,6 +1320,10 @@ pub fn shell() -> impl IntoElement {
         workspace: signal(None),
         files: signal(Vec::new()),
         sidebar: signal(sidebar),
+        column_width: signal(
+            // Kept from the last run even when a file was asked for.
+            session_file.as_deref().and_then(|f| Session::load(f).column_width).map_or(ui::COLUMN_WIDTH, |w| (w as f32).clamp(ui::COLUMN_MIN, ui::COLUMN_MAX)),
+        ),
         sidebar_focused: signal(false),
         outline: signal(Vec::new()),
         expanded: signal(Vec::new()),
@@ -1650,7 +1667,7 @@ pub fn shell() -> impl IntoElement {
             let on_query = ctx.clone();
             let (close, close_too) = (ctx.clone(), ctx.clone());
             let on_select = ctx.clone();
-            dialog().on_cancel(move || close.close_palette()).child(
+            dialog().animation(ModalAnimation::Fade).on_cancel(move || close.close_palette()).child(
                 view().flex_1().items_center().pt(px(80.0)).child(
                     command()
                         .items(move || match mode {
@@ -1734,7 +1751,7 @@ pub fn shell() -> impl IntoElement {
         move || {
             let (theirs, mine) = ctx.compare.get_untracked().unwrap_or_default();
             let close = ctx.compare;
-            dialog().on_cancel(move || close.set(None)).child(
+            dialog().animation(ModalAnimation::Fade).on_cancel(move || close.set(None)).child(
                 view().flex_1().p(px(40.0)).child(
                     view()
                         .flex_1()
@@ -2053,7 +2070,10 @@ pub fn shell() -> impl IntoElement {
                         view()
                             .flex_1()
                             .w_full()
-                            .max_w(px(ui::COLUMN_WIDTH))
+                            .max_w({
+                                let width = ctx.column_width;
+                                move || px(width.get())
+                            })
                             .px_8()
                             .child(when(ctx.find.open, find_bar))
                             .child(document_view)
