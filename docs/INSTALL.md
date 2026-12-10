@@ -24,6 +24,11 @@ somewhere other than `~/.local`.
 Marknext runs once per user: opening another file, from a file manager or with `marknext notes.md`, opens it in the
 window that is already there. With no file it opens the last workspace and file.
 
+To type Chinese, Japanese or Korean with fcitx5 on Plasma Wayland, choose Fcitx 5 under Virtual Keyboard in System
+Settings. Marknext then reaches fcitx5 through KWin, even with `GTK_IM_MODULE=fcitx` set, and fcitx5 draws the candidate
+window itself. Otherwise `GTK_IM_MODULE=fcitx` uses fcitx5's GTK module, whose candidate window can show thin lines at
+fractional display scales.
+
 ## macOS
 
 Run the program from `target/release`, or put it somewhere on your `PATH`. There is no app bundle yet, so Marknext is
