@@ -6,6 +6,7 @@
 //! editor's blocks back to the file's bytes, so saving rewrites only what
 //! changed.
 
+mod ask;
 pub mod disk;
 pub mod assets;
 pub mod find;
@@ -25,14 +26,16 @@ use std::{
 
 use nsh_base::rich_editor::{
     model::{Fragment, Node},
-    state::{EditorState, EditorStateConfig, TextSelection, Transaction},
+    state::{EditorState, EditorStateConfig, Selection, TextSelection, Transaction},
     view::EditorSession,
 };
+use nsh_core::Points;
 
 use crate::{
     blog::{Site, frontmatter::FrontMatter},
     markdown::{self, RAW_BLOCK, RAW_INLINE, Source, raw_kind},
 };
+use ask::Held;
 use disk::Stamp;
 
 struct Inner {
@@ -80,12 +83,13 @@ pub struct Excerpt {
     pub text: String,
 }
 
-/// Top-level blocks taken from the document, for an AI action.
+/// Top-level blocks of the document as the AI was given them.
 #[derive(Debug, Clone)]
 pub struct Blocks {
-    /// The blocks themselves, to find them again.
+    /// The blocks themselves, to see whether they changed since.
     nodes: Vec<Node>,
-    /// Their lines (from 1, inclusive) in the document's Markdown.
+    /// Their lines (from 1, inclusive) in the document's Markdown. Blocks
+    /// with nothing in them have none: both are the line they come after.
     pub start: usize,
     pub end: usize,
     pub markdown: String,
@@ -114,6 +118,20 @@ fn block_lines(doc: &Node, source: &Source) -> Vec<Option<(usize, usize)>> {
     doc.content()
         .iter()
         .map(|node| if is_empty_paragraph(node) { None } else { written.next().map(|(_, start, end)| (start, end)) })
+        .collect()
+}
+
+/// The top-level blocks of `doc` that `held` names.
+fn held_nodes(doc: &Node, held: Held) -> Vec<Node> {
+    let mut at = 0;
+    doc.content()
+        .iter()
+        .filter(|node| {
+            let from = at;
+            at += node.node_size();
+            from >= held.from && at <= held.to
+        })
+        .cloned()
         .collect()
 }
 
@@ -154,6 +172,7 @@ fn state(doc: Node) -> Result<EditorState, String> {
         plugins.push(flash::plugin());
         plugins.push(find::plugin());
         plugins.push(focus::plugin());
+        plugins.push(ask::plugin());
         plugins.push(views::editing());
         plugins.push(front::plugin());
         plugins
@@ -289,54 +308,157 @@ impl Document {
         Some(Excerpt { start, end, text })
     }
 
-    /// The top-level blocks the selection touches (the block at the
-    /// cursor when nothing is selected), for an AI action.
-    pub fn selected_blocks(&self) -> Option<Blocks> {
+    /// The top-level blocks the selection touches (the block at the cursor
+    /// when nothing is selected), the front matter left out: where they
+    /// start and end.
+    fn selected_range(&self) -> Option<(usize, usize)> {
         let state = self.session.state();
-        let doc = state.doc().clone();
+        let doc = state.doc();
+        let end = doc.child_count().checked_sub(1)?;
         let selection = state.selection();
-        let (text, source) = markdown::serialize(&doc, &self.lock().source);
-        let lines = block_lines(&doc, &source);
-        let count = doc.child_count();
-        let first = selection.resolved_from().index(0).min(count.checked_sub(1)?);
-        let last = selection.resolved_to().index(0).min(count - 1);
-        let start = (first..=last).find_map(|i| lines[i]).map(|l| l.0)?;
-        let end = (first..=last).rev().find_map(|i| lines[i]).map(|l| l.1)?;
-        let markdown = text.lines().skip(start - 1).take(end + 1 - start).collect::<Vec<_>>().join("\n");
-        let nodes = (first..=last).map(|i| doc.child(i).clone()).collect();
+        let first = selection.resolved_from().index(0).min(end);
+        let last = selection.resolved_to().index(0).min(end);
+        let start_of = |index: usize| (0..index).map(|i| doc.child(i).node_size()).sum::<usize>();
+        let from = start_of(first).max(front::end(doc).unwrap_or(0));
+        let to = start_of(last + 1);
+        (from < to).then_some((from, to))
+    }
+
+    /// Holds the blocks the selection touches for the AI's line, which
+    /// shows in `room` points under them; whether there are any. Edits move
+    /// them with the text, until [`Self::let_go`] or [`Self::put_reply`].
+    pub fn hold_selection(&self, room: u32) -> bool {
+        let range = self.selected_range();
+        self.set_held(range.map(|(from, to)| Held { from, to, room, dim: false }));
+        range.is_some()
+    }
+
+    /// Whether blocks are held. They are let go of when an edit takes them
+    /// away, or another file opens.
+    pub fn holds(&self) -> bool {
+        ask::held(&self.session.state()).is_some()
+    }
+
+    /// Whether the selection is in the held blocks.
+    pub fn selection_held(&self) -> bool {
+        let held = ask::held(&self.session.state());
+        held.zip(self.selected_range()).is_some_and(|(held, (from, to))| from >= held.from && to <= held.to)
+    }
+
+    /// Whether the held blocks are still as `asked`.
+    pub fn unchanged(&self, asked: &Blocks) -> bool {
+        let state = self.session.state();
+        ask::held(&state).is_some_and(|held| held_nodes(state.doc(), held) == asked.nodes)
+    }
+
+    /// Changes the room under the held blocks.
+    pub fn set_room(&self, room: u32) {
+        if let Some(held) = ask::held(&self.session.state()) {
+            self.set_held(Some(Held { room, ..held }));
+        }
+    }
+
+    /// Dims the held blocks, as a reply would replace them, or not.
+    pub fn set_dimmed(&self, dim: bool) {
+        if let Some(held) = ask::held(&self.session.state()) {
+            self.set_held(Some(Held { dim, ..held }));
+        }
+    }
+
+    /// Lets go of the held blocks.
+    pub fn let_go(&self) {
+        self.set_held(None);
+    }
+
+    fn set_held(&self, held: Option<Held>) {
+        let state = self.session.state();
+        if ask::held(&state) == held {
+            return;
+        }
+        let mut tr = state.tr();
+        tr.set_meta(ask::SET, held.map_or(serde_json::Value::Null, Held::to_json));
+        tr.set_meta("addToHistory", serde_json::Value::Bool(false));
+        match state.apply(tr) {
+            Ok(next) => self.session.update_state(next),
+            Err(e) => log::warn!("{e:?}"),
+        }
+    }
+
+    /// Where the held blocks are in the page: the top and the bottom, in
+    /// the points of the editor's content layer. A line of text keeps its
+    /// own air above it; a block with edges of its own (a heading's tight
+    /// line, a code block's box) gets a little. `None` until they are laid
+    /// out.
+    pub fn held_box(&self) -> Option<(Points, Points)> {
+        let state = self.session.state();
+        let held = ask::held(&state)?;
+        let first = self.session.node_rect(held.from)?;
+        let last = self.session.node_rect(held.last(state.doc())?)?;
+        let text = state
+            .doc()
+            .node_at(held.from)
+            .is_some_and(|n| matches!(n.ty().name(), "paragraph" | "bulletList" | "orderedList" | "taskList"));
+        let top = first.origin.y - Points(if text { 0.0 } else { 6.0 });
+        Some((top, last.origin.y + last.size.height))
+    }
+
+    /// The held blocks as they are now, for the AI.
+    pub fn held_blocks(&self) -> Option<Blocks> {
+        let state = self.session.state();
+        let (doc, held) = (state.doc(), ask::held(&state)?);
+        let (text, source) = markdown::serialize(doc, &self.lock().source);
+        let lines = block_lines(doc, &source);
+        let first = doc.resolve(held.from).ok()?.index(0);
+        let nodes = held_nodes(doc, held);
+        let range = first..first + nodes.len();
+        let start = range.clone().find_map(|i| lines[i]).map(|l| l.0);
+        let end = range.rev().find_map(|i| lines[i]).map(|l| l.1);
+        let (start, end, markdown) = match (start, end) {
+            (Some(start), Some(end)) => {
+                (start, end, text.lines().skip(start - 1).take(end + 1 - start).collect::<Vec<_>>().join("\n"))
+            }
+            _ => {
+                let after = (0..first).rev().find_map(|i| lines[i]).map_or(0, |l| l.1);
+                (after, after, String::new())
+            }
+        };
         Some(Blocks { nodes, start, end, markdown })
     }
 
-    /// Puts `reply` (Markdown) in place of `blocks`, or after them with
-    /// `below`, as one undoable step, and highlights what it put. Fails
-    /// when the blocks are no longer in the document as they were.
-    pub fn put_blocks(&self, blocks: &Blocks, reply: &str, below: bool) -> Result<(), String> {
+    /// Puts `reply` (Markdown) in place of the held blocks, or after them
+    /// with `below`, as one undoable step that lets go of them: what it put
+    /// in is highlighted and the cursor goes to its end. Fails, changing
+    /// nothing, when it would replace blocks that are no longer as `asked`.
+    pub fn put_reply(&self, asked: &Blocks, reply: &str, below: bool) -> Result<(), String> {
         let state = self.session.state();
         let doc = state.doc().clone();
-        let count = doc.child_count();
-        let len = blocks.nodes.len();
-        let at = (0..=count.saturating_sub(len))
-            .find(|&i| i + len <= count && blocks.nodes.iter().enumerate().all(|(k, n)| doc.child(i + k).ptr_eq(n)))
-            .ok_or("The text changed while the AI was writing; nothing was put in")?;
+        let held = ask::held(&state).ok_or("The text the reply is about is gone")?;
+        if !below && !self.unchanged(asked) {
+            return Err("This text changed after you asked, so the reply did not replace it".to_owned());
+        }
         let new = markdown::parse_blocks(&doc, reply)?;
         if new.is_empty() {
-            return Err("The reply was empty; nothing was put in".to_owned());
+            return Err("There is nothing in the reply to put in".to_owned());
         }
-        let from: usize = (0..at).map(|i| doc.child(i).node_size()).sum();
-        let to: usize = from + (at..at + len).map(|i| doc.child(i).node_size()).sum::<usize>();
-        let start = if below { to } else { from };
+        let start = if below { held.to } else { held.from };
         let mut tr = state.tr();
-        tr.replace_with(start, if below { start } else { to }, Fragment::from(new.clone())).map_err(|e| format!("{e:?}"))?;
-        let mut pos = start;
+        tr.replace_with(start, held.to, Fragment::from(new.clone())).map_err(|e| format!("{e:?}"))?;
+        let mut end = start;
         let ranges: Vec<serde_json::Value> = new
             .iter()
             .map(|n| {
-                let range = serde_json::json!([pos, pos + n.node_size()]);
-                pos += n.node_size();
-                range
+                let from = end;
+                end += n.node_size();
+                serde_json::json!([from, end])
             })
             .collect();
         tr.set_meta(flash::SHOW, serde_json::Value::Array(ranges));
+        tr.set_meta(ask::SET, serde_json::Value::Null);
+        let caret = tr.doc().resolve(end).ok().and_then(|at| Selection::find_from(&at, -1, true));
+        if let Some(caret) = caret {
+            tr.set_selection(caret);
+        }
+        tr.scroll_into_view();
         let next = state.apply(tr).map_err(|e| format!("{e:?}"))?;
         self.session.update_state(next);
         Ok(())
@@ -1200,30 +1322,72 @@ mod block_tests {
         document.session.update_state(state.apply(tr).unwrap());
     }
 
+    /// The top-level block `index`, held and given to the AI.
+    fn asked(document: &Document, index: usize) -> Blocks {
+        cursor_in(document, index);
+        assert!(document.hold_selection(40));
+        document.held_blocks().unwrap()
+    }
+
     #[test]
     fn twin_paragraphs_get_their_own_lines() {
         let document = doc("same\n\nsame\n");
-        cursor_in(&document, 1);
-        let blocks = document.selected_blocks().unwrap();
+        let blocks = asked(&document, 1);
         assert_eq!((blocks.start, blocks.end, blocks.markdown.as_str()), (3, 3, "same"));
         assert_eq!(document.excerpt().unwrap().start, 3);
     }
 
+    /// The text right before the cursor.
+    fn before_cursor(document: &Document) -> String {
+        let state = document.session.state();
+        let head = state.selection().resolved_head();
+        state.doc().text_between(head.start(head.depth), state.selection().head(), None, None)
+    }
+
     #[test]
-    fn a_reply_replaces_its_blocks_or_goes_below_them() {
-        let document = doc("# A\n\nold text\n\nend\n");
-        cursor_in(&document, 1);
-        let blocks = document.selected_blocks().unwrap();
-        document.put_blocks(&blocks, "new *text*\n\nand more", false).unwrap();
+    fn a_reply_replaces_its_blocks_and_undoes_in_one_step() {
+        let text = "# A\n\nold text\n\nend\n";
+        let document = doc(text);
+        let blocks = asked(&document, 1);
+        document.put_reply(&blocks, "new *text*\n\nand more", false).unwrap();
         assert_eq!(document.markdown(), "# A\n\nnew *text*\n\nand more\n\nend\n");
+        assert_eq!(before_cursor(&document), "and more");
+        assert!(!document.holds() && flash::shown(&document.session.state()));
+        document.session.run(&markdown::command("undo", &serde_json::Value::Null).unwrap());
+        assert_eq!(document.markdown(), text);
+    }
+
+    #[test]
+    fn a_reply_goes_below_its_blocks() {
+        let document = doc("one\n\ntwo\n");
+        let blocks = asked(&document, 0);
+        document.put_reply(&blocks, "summary", true).unwrap();
+        assert_eq!(document.markdown(), "one\n\nsummary\n\ntwo\n");
+        assert_eq!(before_cursor(&document), "summary");
+    }
+
+    #[test]
+    fn an_empty_line_says_where_it_is_and_takes_the_reply() {
+        let document = doc("# A\n\n- first\n- second\n");
+        document.start_writing();
+        let at = document.session.state().doc().child_count() - 1;
+        let blocks = asked(&document, at);
+        assert_eq!((blocks.start, blocks.end, blocks.markdown.as_str()), (4, 4, ""));
+        document.put_reply(&blocks, "next", false).unwrap();
+        assert_eq!(document.markdown(), "# A\n\n- first\n- second\n\nnext\n");
+
+        let empty = doc("");
+        let blocks = asked(&empty, 0);
+        assert_eq!((blocks.start, blocks.markdown.as_str()), (0, ""));
+        empty.put_reply(&blocks, "# Hello", false).unwrap();
+        assert_eq!(empty.markdown(), "# Hello\n");
     }
 
     #[test]
     fn reference_links_in_a_reply_use_the_documents_definitions() {
         let document = doc("old [link][r]\n\n[r]: https://example.com\n");
-        cursor_in(&document, 0);
-        let blocks = document.selected_blocks().unwrap();
-        document.put_blocks(&blocks, "nouveau [lien][r]", false).unwrap();
+        let blocks = asked(&document, 0);
+        document.put_reply(&blocks, "nouveau [lien][r]", false).unwrap();
         assert_eq!(document.markdown(), "nouveau [lien][r]\n\n[r]: https://example.com\n");
     }
 
@@ -1306,22 +1470,66 @@ mod block_tests {
     }
 
     #[test]
-    fn a_reply_after_the_blocks_changed_is_refused() {
+    fn a_reply_replaces_only_text_that_is_as_it_was_but_still_goes_below_it() {
         let document = doc("# A\n\nold text\n");
-        cursor_in(&document, 1);
-        let blocks = document.selected_blocks().unwrap();
-        document.apply_source("# A\n\nedited meanwhile\n").unwrap();
-        assert!(document.put_blocks(&blocks, "reply", false).is_err());
-        assert_eq!(document.markdown(), "# A\n\nedited meanwhile\n");
+        let blocks = asked(&document, 1);
+        let state = document.session.state();
+        let mut tr = state.tr();
+        tr.insert_text("my ", Some(state.selection().head()), None);
+        document.session.update_state(state.apply(tr).unwrap());
+        assert!(document.put_reply(&blocks, "reply", false).is_err());
+        assert_eq!(document.markdown(), "# A\n\nmy old text\n");
+        document.put_reply(&blocks, "reply", true).unwrap();
+        assert_eq!(document.markdown(), "# A\n\nmy old text\n\nreply\n");
     }
 
     #[test]
-    fn below_keeps_the_blocks() {
+    fn all_of_a_post_is_its_text_and_not_its_front_matter() {
+        let document = doc("---\ntitle: Trains\n---\n\nfirst\n\nsecond\n");
+        let size = document.session.state().doc().content().size();
+        document.select(0, size);
+        assert!(document.hold_selection(40));
+        let blocks = document.held_blocks().unwrap();
+        assert_eq!((blocks.start, blocks.end, blocks.markdown.as_str()), (5, 7, "first\n\nsecond"));
+        document.put_reply(&blocks, "one", false).unwrap();
+        assert_eq!(document.markdown(), "---\ntitle: Trains\n---\n\none\n");
+    }
+
+    #[test]
+    fn the_held_blocks_know_their_cursor_and_their_changes() {
         let document = doc("one\n\ntwo\n");
-        cursor_in(&document, 0);
-        let blocks = document.selected_blocks().unwrap();
-        document.put_blocks(&blocks, "summary", true).unwrap();
-        assert_eq!(document.markdown(), "one\n\nsummary\n\ntwo\n");
+        let blocks = asked(&document, 0);
+        assert!(document.selection_held() && document.unchanged(&blocks));
+        cursor_in(&document, 1);
+        assert!(!document.selection_held());
+        let insert = |text: &str, at: usize| {
+            let state = document.session.state();
+            let mut tr = state.tr();
+            tr.insert_text(text, Some(at), None);
+            document.session.update_state(state.apply(tr).unwrap());
+        };
+        // An edit elsewhere changes nothing; one taken back does not either.
+        insert("x", document.session.state().selection().head());
+        assert!(document.unchanged(&blocks));
+        insert("y", 1);
+        assert!(!document.unchanged(&blocks));
+        let state = document.session.state();
+        let mut tr = state.tr();
+        tr.delete(1, 2).unwrap();
+        document.session.update_state(state.apply(tr).unwrap());
+        assert!(document.unchanged(&blocks));
+    }
+
+    #[test]
+    fn a_reply_whose_text_is_gone_goes_nowhere() {
+        let document = doc("# A\n\nold text\n");
+        let blocks = asked(&document, 1);
+        document.apply_source("# A\n").unwrap();
+        assert!(!document.holds());
+        for below in [false, true] {
+            assert!(document.put_reply(&blocks, "reply", below).is_err());
+        }
+        assert_eq!(document.markdown(), "# A\n");
     }
 
     #[test]

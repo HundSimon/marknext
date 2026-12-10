@@ -6,6 +6,7 @@
 //! clean up after themselves.
 
 mod agents_spike;
+mod ask;
 mod blog;
 mod draft;
 mod hygiene;
@@ -412,73 +413,6 @@ fn a_conflict_waits_for_a_choice_and_takes_the_file() {
     assert!(!shows(&app, "Mine."), "{:?}", app.screen().texts());
 }
 
-#[test]
-fn an_ai_action_replaces_the_block_in_one_undoable_step() {
-    let mut app = start();
-    app.type_text("label:Document", "").unwrap();
-    app.press_key("ctrl+end").unwrap();
-    app.press_key("ctrl+shift+p").unwrap();
-    app.wait_for("Show All Commands").unwrap();
-    app.type_text("id:palette", "Improve Writing").unwrap();
-    app.settle();
-    app.press_key("enter").unwrap();
-    assert!(until(&mut app, Duration::from_secs(10), |a| shows(a, "Done")), "{:?}", app.screen().texts());
-    assert!(shows(&app, "Improve Writing · lines 12-12 · Fake"), "{:?}", app.screen().texts());
-    app.press_key("enter").unwrap();
-    app.settle();
-    app.press_key("ctrl+s").unwrap();
-    app.settle();
-    let text = app.on_disk();
-    assert!(text.ends_with("\n\nRewritten **last** paragraph.\n"), "{text:?}");
-    assert!(text.starts_with(&TEXT[..TEXT.find("Last paragraph").unwrap()]), "{text:?}");
-    app.press_key("ctrl+z").unwrap();
-    app.settle();
-    assert!(shows(&app, "Last paragraph with snake_case and a ref link."), "{:?}", app.screen().texts());
-}
-
-#[test]
-fn escape_stops_an_ai_command_that_is_still_writing() {
-    let mut app = start();
-    app.type_text("label:Document", "").unwrap();
-    app.press_key("ctrl+end").unwrap();
-    app.press_key("ctrl+j").unwrap();
-    app.wait_for("Tell the AI what to do with this text").unwrap();
-    app.type_text("id:palette", "slow down").unwrap();
-    app.settle();
-    assert!(shows(&app, "Rewrite: slow down"), "{:?}", app.screen().texts());
-    app.press_key("enter").unwrap();
-    assert!(until(&mut app, Duration::from_secs(5), |a| shows(a, "Writing…")), "{:?}", app.screen().texts());
-    app.press_key("escape").unwrap();
-    app.settle();
-    assert!(shows(&app, "Discarded the AI reply"), "{:?}", app.screen().texts());
-    assert!(!shows(&app, "Writing…"), "{:?}", app.screen().texts());
-    // The command and what it started are gone (`pgrep` is Unix's).
-    #[cfg(unix)]
-    {
-        let running = || std::process::Command::new("pgrep").args(["-f", "sleep 29.123"]).output().unwrap().status.success();
-        assert!(until(&mut app, Duration::from_secs(3), |_| !running()), "the AI command still runs");
-    }
-}
-
-#[test]
-fn a_failing_ai_command_says_why_and_changes_nothing() {
-    let mut app = start();
-    app.type_text("label:Document", "").unwrap();
-    app.press_key("ctrl+end").unwrap();
-    app.press_key("ctrl+j").unwrap();
-    app.wait_for("Tell the AI what to do with this text").unwrap();
-    app.type_text("id:palette", "fail please").unwrap();
-    app.settle();
-    app.press_key("enter").unwrap();
-    assert!(until(&mut app, Duration::from_secs(5), |a| shows(a, "Failed: it ended with code 3: boom")), "{:?}", app.screen().texts());
-    app.press_key("enter").unwrap();
-    app.settle();
-    assert!(shows(&app, "The AI command failed"), "{:?}", app.screen().texts());
-    app.press_key("escape").unwrap();
-    app.settle();
-    assert_eq!(app.on_disk(), TEXT);
-}
-
 fn title(app: &Headless) -> String {
     app.screen().texts().first().map(|t| t.to_string()).unwrap_or_default()
 }
@@ -699,22 +633,12 @@ fn real_claude_rewrites_a_paragraph() {
     app.type_text("label:Document", "").unwrap();
     app.press_key("ctrl+end").unwrap();
     app.press_key("ctrl+j").unwrap();
-    app.wait_for("Tell the AI what to do with this text").unwrap();
-    app.type_text("id:palette", "Translate this into French").unwrap();
     app.settle();
+    app.type_text("id:ask-field", "Translate this into French").unwrap();
     app.press_key("enter").unwrap();
     let started = Instant::now();
-    let mut seen = String::new();
-    let done = until(&mut app, Duration::from_secs(180), |a| {
-        let texts = a.screen().texts().join(" | ");
-        if let Some(status) = a.screen().texts().iter().find(|t| t.contains("Writing") || t.contains("Done") || t.contains("Failed")) {
-            if status.to_string() != seen {
-                eprintln!("{:>6.1}s {status}", started.elapsed().as_secs_f32());
-                seen = status.to_string();
-            }
-        }
-        texts.contains("Done") || texts.contains("Failed")
-    });
+    let done = until(&mut app, Duration::from_secs(180), |a| a.screen().count("id:ask-stop") == Ok(0));
+    eprintln!("{:.1}s", started.elapsed().as_secs_f32());
     eprintln!("screen: {:?}", app.screen().texts());
     assert!(done);
     app.press_key("enter").unwrap();

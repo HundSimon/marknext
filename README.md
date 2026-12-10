@@ -10,7 +10,7 @@ Marknext combines Typora's distraction-free writing experience with VS Code's ke
 ├─────────────────────────┴──────────────────────────────────────────────┴──────────────────────┤
 │ status bar: messages, live syntax hint, word count / reading time                             │
 └───────────────────────────────────────────────────────────────────────────────────────────────┘
-  Overlays: command palette, quick open, heading jump, search, settings, inline AI preview
+  Overlays: command palette, quick open, heading jump, search, settings
 ```
 
 By default, only the document is shown. The sidebar, agent panel, and search/find chrome appear on demand and remember their state across sessions.
@@ -44,9 +44,10 @@ Built for editing the same file alongside coding agents or external tools:
 - **Send document context directly** — `Ctrl+Alt+R` saves the file and pastes an agent-native file+line reference (such as `@note.md#L12-14` for Claude Code) into the active prompt without pressing Enter; `Ctrl+Alt+S` sends the selected text or current block in a fenced excerpt with its line range.
 - **Region-aware shortcuts** — Document shortcuts work while editing, while terminal keys (`Ctrl+P`, `Ctrl+S`, `Ctrl+R`, `Esc`) pass through untouched when the agent panel has focus.
 
-### Inline AI Actions (Bring Your Own CLI)
-- **One-shot edits anywhere (`Ctrl+J`)** — Type any custom instruction via *Ask AI…* or choose a built-in palette action (*Improve Writing*, *Fix Spelling and Grammar*, *Make Shorter*, *Translate to English*, *Continue Writing*, *Summarize*) on the selected blocks or the block at the cursor.
-- **Streaming preview & single-step apply** — Streams rendered Markdown into a preview pane under the document. Press `Enter` to apply (replace or insert below, depending on the action), `Alt+Enter` to apply the other way, or `Esc` to terminate the process and discard. Replies apply as one undoable step, resolve against the document's link/footnote definitions, and refuse to apply if the target blocks changed while streaming.
+### Ask AI in the Page (Bring Your Own CLI)
+- **One line under your text (`Ctrl+J`)** — Opens right below the selected blocks, or the block at the cursor, and takes any request in your own words. `Enter` asks for a rewrite, `Alt+Enter` for something to go below; `↑` brings back the last request. On an empty line it writes something new there.
+- **See it before it goes in** — The reply appears in place, in the page's own type, with the text it would replace dimmed. `Enter` puts it in as one undoable step, `Alt+Enter` puts it in the other way, and `Esc` discards it (or stops the command while it runs). If you edited the text in the meantime, the reply can only go below it.
+- **Your own actions** — Requests you use often can be saved under a name in `settings.json` and run from the command palette.
 - **No keys, no lock-in** — Automatically uses the first available CLI on `PATH` (`claude -p`, `codex exec`, or `opencode run`) or any custom command defined in `settings.json`.
 
 ### Rich Content & Export
@@ -119,7 +120,7 @@ See [`docs/INSTALL.md`](docs/INSTALL.md) for platform-specific notes on Linux, m
 | `` ctrl+` `` / `` ctrl+shift+` `` | Toggle agent panel / start a new agent tab |
 | `mod+alt+=` / `mod+alt+-` / `mod+alt+0` | Larger / smaller / reset agent panel text |
 | `mod+alt+r` / `mod+alt+s` | Send file+line reference / selection to active agent |
-| `mod+j` | Ask AI (custom instruction or AI action) |
+| `mod+j` | Ask AI about the selected text or current block |
 | `mod+alt+n` / `[[` (`mod+alt+k`) | New post / link to another post (in a blog) |
 | `mod+alt+t` / `mod+alt+m` | Insert shortcode / insert summary divider (in a blog) |
 | `F6` / `Shift+F6` | Cycle focus between sidebar, document, and agent panel |

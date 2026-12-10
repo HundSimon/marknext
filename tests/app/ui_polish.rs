@@ -36,34 +36,6 @@ fn find_bar_prev_and_next_buttons_step_through_matches() {
 }
 
 #[test]
-fn ai_preview_apply_and_discard_buttons_work_with_pointer() {
-    let mut app = start();
-    app.type_text("label:Document", "").unwrap();
-    app.press_key("ctrl+end").unwrap();
-    app.press_key("ctrl+j").unwrap();
-    app.wait_for("Tell the AI what to do with this text").unwrap();
-    app.type_text("id:palette", "polish").unwrap();
-    app.settle();
-    app.press_key("enter").unwrap();
-    assert!(until(&mut app, Duration::from_secs(10), |a| shows(a, "Done")), "{:?}", app.screen().texts());
-    app.press("id:ai::Apply").unwrap();
-    app.settle();
-    assert!(shows(&app, "Rewritten last paragraph."), "{:?}", app.screen().texts());
-    assert_eq!(app.screen().count("id:ai-preview"), Ok(0));
-
-    // Discard button cancels a pending reply without changing the document.
-    app.press_key("ctrl+j").unwrap();
-    app.wait_for("Tell the AI what to do with this text").unwrap();
-    app.type_text("id:palette", "slow check").unwrap();
-    app.settle();
-    app.press_key("enter").unwrap();
-    assert!(until(&mut app, Duration::from_secs(5), |a| shows(a, "Writing…")), "{:?}", app.screen().texts());
-    app.press("id:ai::Cancel").unwrap();
-    app.settle();
-    assert!(shows(&app, "Discarded the AI reply"), "{:?}", app.screen().texts());
-}
-
-#[test]
 fn conflict_compare_modal_can_resolve_directly() {
     let mut app = start_manual();
     app.type_text("label:Document", "").unwrap();

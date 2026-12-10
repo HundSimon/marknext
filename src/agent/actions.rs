@@ -1,12 +1,12 @@
-//! Inline AI actions: a CLI run once on part of the document, its reply
-//! shown as it comes, then put in place of that part or after it.
+//! Asking the AI about part of the document: a CLI run once, whose reply
+//! goes in place of that part or after it.
 //!
 //! A runner is a command that reads a prompt and prints Markdown. Where an
 //! argument holds `{prompt}` the prompt goes there; otherwise it is written
 //! to the program's standard input. The defaults are Claude Code
 //! (`claude -p`), Codex (`codex exec`) and opencode (`opencode run`); the
-//! first one installed is used. `settings.json` can add runners and
-//! actions and pick the runner:
+//! first one installed is used. `settings.json` can add runners, pick one, and
+//! add actions: requests kept under a name, in the command palette:
 //!
 //! ```json
 //! { "ai": {
@@ -32,7 +32,7 @@ use serde_json::Value;
 
 use crate::term::pty;
 
-/// Where an action's reply goes.
+/// Where a reply goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     /// In place of the blocks it was given.
@@ -41,6 +41,7 @@ pub enum Mode {
     Below,
 }
 
+/// A request of the user's own; the palette lists it as "AI: …".
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Action {
     pub name: String,
@@ -52,30 +53,6 @@ pub struct Action {
 pub struct Runner {
     pub name: String,
     pub command: Vec<String>,
-}
-
-fn action(name: &str, instruction: &str, mode: Mode) -> Action {
-    Action { name: name.to_owned(), instruction: instruction.to_owned(), mode }
-}
-
-/// The built-in actions; the palette lists them as "AI: …".
-pub fn default_actions() -> Vec<Action> {
-    vec![
-        action(
-            "Improve Writing",
-            "Improve the writing of the text: clearer and more direct, with the same meaning, language and Markdown structure.",
-            Mode::Replace,
-        ),
-        action(
-            "Fix Spelling and Grammar",
-            "Fix the spelling, grammar and punctuation of the text. Change nothing else.",
-            Mode::Replace,
-        ),
-        action("Make Shorter", "Make the text shorter, keeping every point it makes.", Mode::Replace),
-        action("Translate to English", "Translate the text into English, keeping its Markdown.", Mode::Replace),
-        action("Continue Writing", "Continue the text with the next paragraph or two, in the same voice.", Mode::Below),
-        action("Summarize", "Write a short summary of the text.", Mode::Below),
-    ]
 }
 
 pub fn default_runners() -> Vec<Runner> {
@@ -99,7 +76,7 @@ pub struct Config {
 /// The defaults with `settings`' `ai` over them. Problems are returned and
 /// skipped.
 pub fn load(settings: Option<&Value>) -> (Config, Vec<String>) {
-    let mut config = Config { actions: default_actions(), runners: default_runners(), chosen: None };
+    let mut config = Config { actions: Vec::new(), runners: default_runners(), chosen: None };
     let mut problems = Vec::new();
     let Some(ai) = settings.and_then(|s| s.get("ai")) else { return (config, problems) };
     config.chosen = ai.get("use").and_then(Value::as_str).map(str::to_owned);
@@ -127,7 +104,7 @@ pub fn load(settings: Option<&Value>) -> (Config, Vec<String>) {
         };
         match (entry.get("name").and_then(Value::as_str), entry.get("instruction").and_then(Value::as_str), mode) {
             (Some(name), Some(instruction), Some(mode)) => {
-                let new = action(name, instruction, mode);
+                let new = Action { name: name.to_owned(), instruction: instruction.to_owned(), mode };
                 match config.actions.iter_mut().find(|a| a.name == new.name) {
                     Some(old) => *old = new,
                     None => config.actions.push(new),
@@ -163,7 +140,17 @@ impl Config {
 }
 
 /// The prompt for `instruction` on `text`, lines `start..=end` of `file`.
+/// With no text the reply goes on an empty line after line `end`.
 pub fn prompt(instruction: &str, mode: Mode, text: &str, file: Option<(&str, usize, usize)>) -> String {
+    const ONLY: &str = "no introduction, no explanation, no code fence around it. Do not change any files.";
+    if text.trim().is_empty() {
+        let place = match file {
+            Some((file, _, 0)) => format!("It goes at the start of {file}."),
+            Some((file, _, end)) => format!("It goes on an empty line after line {end} of {file}."),
+            None => "It goes in an unsaved Markdown document.".to_owned(),
+        };
+        return format!("{instruction}\n\nReply with only the new Markdown: {ONLY}\n\n{place}\n");
+    }
     let reply = match mode {
         Mode::Replace => "Reply with only the Markdown that replaces the text",
         Mode::Below => "Reply with only the new Markdown that goes after the text",
@@ -173,7 +160,7 @@ pub fn prompt(instruction: &str, mode: Mode, text: &str, file: Option<(&str, usi
         None => "The text is part of an unsaved Markdown document.".to_owned(),
     };
     format!(
-        "{instruction}\n\n{reply}: no introduction, no explanation, no code fence around it. Do not change any files.\n\n{place}\n\n<text>\n{text}\n</text>\n"
+        "{instruction}\n\n{reply}: {ONLY}\n\n{place}\n\n<text>\n{text}\n</text>\n"
     )
 }
 
@@ -270,7 +257,7 @@ impl Run {
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(e) => {
-                run.state.set(RunState::Failed(format!("could not start {}: {e}", runner.command[0])));
+                run.state.set(RunState::Failed(format!("could not be started ({}): {e}", runner.command[0])));
                 return run;
             }
         };
@@ -352,12 +339,14 @@ impl Run {
             let state = match status {
                 Ok(Ok(s)) if s.success() => RunState::Done,
                 Ok(Ok(s)) => {
+                    // Some programs say what went wrong where the reply goes.
                     let stderr = String::from_utf8_lossy(&stderr_text.borrow()).trim().to_owned();
-                    let last = stderr.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").to_owned();
+                    let said = if stderr.is_empty() { this.output.get_untracked() } else { stderr };
+                    let last = said.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_owned();
                     let code = s.code().map_or("a signal".to_owned(), |c| format!("code {c}"));
-                    RunState::Failed(if last.is_empty() { format!("it ended with {code}") } else { format!("it ended with {code}: {last}") })
+                    RunState::Failed(if last.is_empty() { format!("ended with {code}.") } else { format!("stopped: “{last}”") })
                 }
-                _ => RunState::Failed("it could not be waited for".to_owned()),
+                _ => RunState::Failed("could not be waited for.".to_owned()),
             };
             this.state.set(state);
         });
@@ -405,7 +394,8 @@ mod tests {
         let (config, problems) = load(Some(&settings));
         assert_eq!(problems.len(), 1);
         assert_eq!(config.runner().unwrap().command, ["sh", "-c", "cat"]);
-        assert_eq!(config.actions.last().unwrap().name, "Formal");
+        assert_eq!(config.actions.len(), 1, "there are no actions but the user's");
+        assert_eq!(config.actions[0].name, "Formal");
     }
 
     #[test]
@@ -414,5 +404,7 @@ mod tests {
         assert!(p.starts_with("Fix it.\n\nReply with only the Markdown that replaces the text"));
         assert!(p.contains("lines 3-4 of note.md"));
         assert!(p.ends_with("<text>\nSome text.\n</text>\n"));
+        let p = prompt("Say hi.", Mode::Replace, "", Some(("note.md", 4, 4)));
+        assert!(p.contains("empty line after line 4 of note.md") && !p.contains("<text>"), "{p}");
     }
 }

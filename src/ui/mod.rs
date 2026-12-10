@@ -167,7 +167,9 @@ fn map(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
 /// Typora's default theme has it.
 pub fn document_classes() -> RichEditorClasses {
     let mut classes = RichEditorClasses::default();
-    classes.content = Some("pt-10 pb-40".into());
+    // The side padding is room for what reaches a little past the text: the
+    // AI's line and highlights.
+    classes.content = Some("pt-10 pb-40 px-3".into());
     classes.caret = Some("bg-primary".into());
     classes.placeholder = Some("text-muted-foreground".into());
     classes.list_marker = Some("text-muted-foreground".into());
@@ -216,12 +218,97 @@ pub fn document_classes() -> RichEditorClasses {
     classes
 }
 
-/// The look of an AI reply in its preview: the document's, a little
-/// smaller.
+/// The look of an AI reply: the document's own, so that putting it in moves
+/// nothing. It starts and ends with its text, without a block's margins.
 pub fn reply_classes() -> nsh_base::TextViewClasses {
+    let page = document_classes();
+    let (nodes, marks) = (page.nodes.unwrap_or_default(), page.marks.unwrap_or_default());
+    let node = |names: &[&str], more: &str| {
+        let own: Vec<&str> = names.iter().map(|n| nodes[*n].as_str()).collect();
+        Some(SharedString::from(format!("{} {more} first:mt-0 last:mb-0", own.join(" "))))
+    };
+    let mark = |name: &str| Some(SharedString::from(marks[name].clone()));
+    let heading = |level: &str| node(&["heading", level], "tracking-normal");
     let mut classes = nsh_base::TextViewClasses::default();
-    classes.paragraph = Some("text-sm leading-6 my-1".into());
+    classes.root = Some("gap-0 text-base leading-7".into());
+    classes.paragraph = node(&["paragraph"], "");
+    classes.heading1 = heading("heading[level=1]");
+    classes.heading2 = heading("heading[level=2]");
+    classes.heading3 = heading("heading[level=3]");
+    classes.heading4 = heading("heading[level=4]");
+    classes.heading5 = heading("heading[level=5]");
+    classes.heading6 = heading("heading[level=6]");
+    classes.blockquote = node(&["blockquote"], "gap-0 py-1.5");
+    classes.list = Some("my-2 gap-0 first:mt-0 last:mb-0".into());
+    // An item's first text keeps a paragraph's margin above it, so its
+    // marker moves down as far; the one below is the item's.
+    classes.list_item = Some("pb-1.5".into());
+    classes.list_marker = Some("pt-1.5".into());
+    classes.unordered_list = Some("pl-1.5".into());
+    classes.ordered_list = Some("pl-1.5".into());
+    classes.code_block = Some("my-3 rounded-md bg-foreground/5 border-0 first:mt-0 last:mb-0".into());
+    classes.code_block_code = Some("px-4 py-3 font-mono text-sm leading-6".into());
+    classes.table = Some("my-3 self-start max-w-full first:mt-0 last:mb-0".into());
+    classes.table_header_cell = Some("text-foreground font-semibold".into());
+    classes.strong = mark("bold");
+    // On the line's wash the page's own fill would not show.
+    classes.code = mark("code").map(|c| SharedString::from(c.replace("bg-(--code)", "bg-foreground/5")));
+    classes.link = mark("link");
+    classes.strikethrough = mark("strike");
     classes
+}
+
+/// A faint fill behind the AI's line and the text it is about.
+pub fn wash() -> AdaptiveColor {
+    theme().foreground.opacity(0.05)
+}
+
+/// A button of the AI's line: the key that does the same, then what it does.
+/// `strong` is for what Enter does.
+pub fn key_button(
+    key: Option<&'static str>,
+    label: &'static str,
+    id: impl AsRef<str>,
+    strong: bool,
+    hints: Signal<bool>,
+    on_press: impl Fn() + 'static,
+) -> ButtonElement {
+    button()
+        .on_press(on_press)
+        .test_id(id.as_ref())
+        .accessibility_label(Some(SharedString::from(label)))
+        .group()
+        .flex_row()
+        .items_center()
+        .flex_shrink_0()
+        .gap(px(5.0))
+        .h(px(26.0))
+        .px(px(5.0))
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(clear_color())
+        .hover(|s| s.bg(theme().foreground.opacity(0.07)))
+        .active(|s| s.scale(0.97))
+        .focus_visible(|s| s.border_color(theme().ring))
+        .transition_colors()
+        .duration(120.0)
+        .child(when(
+            move || hints.get() && key.is_some(),
+            move || match key {
+                Some("up") => literal_keys(&["↑"]),
+                key => key.and_then(shortcut_keys).unwrap_or_else(view),
+            },
+        ))
+        .child(
+            text(label)
+                .text_xs()
+                .whitespace_nowrap()
+                .font_weight(if strong { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+                .text_color(move || if strong { theme().foreground } else { theme().muted_foreground })
+                .group_hover(|s| s.text_color(move || theme().foreground))
+                .transition_colors()
+                .duration(120.0),
+        )
 }
 
 /// A compact bordered button (`primary` fills with the primary accent).
