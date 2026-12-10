@@ -47,8 +47,18 @@ fn attach_all(list: &gio::ListModel, watched: &Rc<RefCell<Vec<glib::WeakRef<gtk:
     }
 }
 
-/// Attaches the capture-phase IME key filter to `window`.
+/// Attaches the capture-phase IME key filter to `window`, and keeps the
+/// rich editor's text sink from wrapping whenever it takes the focus.
 pub fn attach_window(window: &gtk::Window) {
+    window.connect_focus_widget_notify(|window| {
+        if let Some(view) = GtkWindowExt::focus(window).and_downcast::<gtk::TextView>() {
+            unwrap_sink(&view);
+        }
+    });
+    if let Some(view) = GtkWindowExt::focus(window).and_downcast::<gtk::TextView>() {
+        unwrap_sink(&view);
+    }
+
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let weak = window.downgrade();
@@ -72,6 +82,48 @@ pub fn attach_window(window: &gtk::Window) {
         }
     });
     window.add_controller(keys);
+}
+
+/// CSS class marking a sink [`unwrap_sink`] has already set up.
+const UNWRAPPED: &str = "marknext-unwrapped-sink";
+
+/// Stops the rich editor's invisible text sink from wrapping its text.
+///
+/// `nsh` gives `RichEditor` an invisible multiline `GtkTextView` at the
+/// caret to take keys and input methods. It is laid out only a character or
+/// two wide and wraps by word and character, so a long preedit (a pinyin
+/// syllable string, say) breaks onto a new line every couple of characters.
+/// GTK reports the caret on each new line to the input method as its cursor
+/// location, and fcitx5's candidate window steps lower and lower as the
+/// word grows. Unwrapped, the view scrolls its line sideways to keep the
+/// caret in its narrow box instead, so the candidates stay at the caret.
+fn unwrap_sink(view: &gtk::TextView) {
+    if view.has_css_class(UNWRAPPED) || !is_sink(view) {
+        return;
+    }
+    let Some(scroller) = view.parent().and_downcast::<gtk::ScrolledWindow>() else {
+        return;
+    };
+    view.add_css_class(UNWRAPPED);
+    view.set_wrap_mode(gtk::WrapMode::None);
+    // `External`, not `Never`: the unwrapped line must not grow the field's
+    // minimum width, yet the view still scrolls itself to its caret.
+    let external = |s: &gtk::ScrolledWindow| {
+        if s.hscrollbar_policy() != gtk::PolicyType::External {
+            s.set_policy(gtk::PolicyType::External, s.vscrollbar_policy());
+        }
+    };
+    external(&scroller);
+    // `nsh` sets the policies again whenever the input's config changes.
+    scroller.connect_hscrollbar_policy_notify(external);
+}
+
+/// Whether `view` is an editor's text sink: a multiline field `nsh` draws
+/// nothing of (no caret) and that lets the pointer through to the editor.
+fn is_sink(view: &gtk::TextView) -> bool {
+    !view.is_cursor_visible()
+        && view.is_editable()
+        && view.parent().is_some_and(|p| p.is::<gtk::ScrolledWindow>() && !p.can_target())
 }
 
 /// Whether `key` should be offered to the focused widget's `GtkIMContext` in
@@ -196,6 +248,40 @@ mod tests {
         assert!(!should_filter(gdk::Key::Shift_L, false));
         assert!(!should_filter(gdk::Key::Shift_L, true));
         assert!(!should_filter(gdk::Key::Control_L, true));
+    }
+
+    #[test]
+    fn editor_sink_stops_wrapping_and_keeps_its_external_policy() {
+        if gtk::init().is_err() {
+            return;
+        }
+        let sink = || {
+            let view = gtk::TextView::new();
+            view.set_wrap_mode(gtk::WrapMode::WordChar);
+            view.set_cursor_visible(false);
+            let scroller = gtk::ScrolledWindow::new();
+            scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+            scroller.set_child(Some(&view));
+            scroller.set_can_target(false);
+            (view, scroller)
+        };
+
+        let (view, scroller) = sink();
+        unwrap_sink(&view);
+        assert_eq!(view.wrap_mode(), gtk::WrapMode::None);
+        assert_eq!(scroller.hscrollbar_policy(), gtk::PolicyType::External);
+        // nsh resets the policies on config changes.
+        scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::External);
+        assert_eq!(scroller.hscrollbar_policy(), gtk::PolicyType::External);
+        assert_eq!(scroller.vscrollbar_policy(), gtk::PolicyType::External);
+
+        // An ordinary text area the pointer can reach keeps wrapping.
+        let (view, scroller) = sink();
+        scroller.set_can_target(true);
+        view.set_cursor_visible(true);
+        unwrap_sink(&view);
+        assert_eq!(view.wrap_mode(), gtk::WrapMode::WordChar);
+        assert_eq!(scroller.hscrollbar_policy(), gtk::PolicyType::Never);
     }
 
     #[test]
