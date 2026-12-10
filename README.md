@@ -10,7 +10,8 @@ Marknext combines Typora's distraction-free writing experience with VS Code's ke
 ├─────────────────────────┴──────────────────────────────────────────────┴──────────────────────┤
 │ status bar: messages, live syntax hint, word count / reading time                             │
 └───────────────────────────────────────────────────────────────────────────────────────────────┘
-  Overlays: command palette, quick open, heading jump, search, settings, inline AI preview
+  In the document's place: settings, shortcuts
+  Overlays: command palette, quick open, heading jump, search, inline AI preview
 ```
 
 By default, only the document is shown. The sidebar, agent panel, and search/find chrome appear on demand and remember their state across sessions.
@@ -64,7 +65,7 @@ Automatically activates when opening a folder or file inside a supported static-
 - **Site-aware images, Posts sidebar & reading time** — Places images in page bundles or site image folders (and previews root-relative `/...` paths), adds a filterable **Posts** sidebar tab (title, `#tag`, `draft`), and shows word count and reading time in the status line (excluding front matter and shortcodes).
 
 ### Workspace & Keyboard-First Navigation
-- **Command palette & jump modes** — Fuzzy-ranked command palette (`Ctrl+Shift+P`) with live individual keycap badges and navigation hints, a searchable **Keyboard Shortcuts** reference (`Ctrl+Shift+/`), quick file switcher (`Ctrl+P`, recent files + workspace), heading jump (`Ctrl+Shift+O`), and workspace-wide search (`Ctrl+Shift+F`, powered by `rg` with a built-in Rust fallback). Shortcut keycaps and tooltips stay in sync with `keymap.json` and can be hidden in Settings (`shortcut_hints`).
+- **Command palette & jump modes** — Fuzzy-ranked command palette (`Ctrl+Shift+P`) with live individual keycap badges and navigation hints, a **Shortcuts** page (`Ctrl+Shift+/`) that groups every key by the keys you hold down and filters as you type, quick file switcher (`Ctrl+P`, recent files + workspace), heading jump (`Ctrl+Shift+O`), and workspace-wide search (`Ctrl+Shift+F`, powered by `rg` with a built-in Rust fallback). Shortcut keycaps and tooltips stay in sync with `keymap.json` and can be hidden in Settings (`shortcut_hints`).
 - **Workspace sidebar (`Ctrl+Shift+L`)** — Switch between the Git-aware Markdown file tree (`Ctrl+Shift+E`, respecting `.gitignore`), a live document outline, and (in blogs) the filterable posts list.
 - **Find & Replace (`Ctrl+F` / `Ctrl+H`)** — Smart-case search with live match highlighting, match counts, and single-step undoable Replace All (`Ctrl+Alt+Enter`).
 - **Draft recovery, session restore & single instance** — Untitled documents are continuously backed up as drafts; launching with no arguments restores your last workspace, file, cursor position, sidebar, column width, and agent text size. On Linux and Windows, opening another file with `marknext FILE` reuses the existing window.
@@ -106,8 +107,8 @@ See [`docs/INSTALL.md`](docs/INSTALL.md) for platform-specific notes on Linux, m
 | Shortcut | Action |
 |---|---|
 | `mod+shift+p` | Show all commands |
-| `mod+shift+/` | Open Keyboard Shortcuts reference |
-| `mod+,` | Open Settings dialog |
+| `mod+shift+/` | Show Shortcuts, or go back |
+| `mod+,` | Show Settings, or go back |
 | `mod+p` | Go to file (recent + workspace) |
 | `mod+shift+o` | Go to heading |
 | `mod+shift+f` | Search in workspace Markdown files |
@@ -130,7 +131,7 @@ See [`docs/KEYS.md`](docs/KEYS.md) for the complete shortcut reference, formatti
 
 ## Configuration
 
-Press `mod+,` (or run **Settings…** from the command palette) to toggle the two-pane Settings modal: switch appearance (`system`, `light`, `dark`), pick reading-width presets or step the column width and agent terminal text size, show or hide visual shortcut hints (`shortcut_hints`), choose the inline AI runner, inspect detected blog settings (shown only inside a blog), open the live Keyboard Shortcuts reference, and jump directly to `settings.json` or `keymap.json`.
+Press `mod+,` (or run **Settings…** from the command palette) to show Settings in the document's place, in the same text column, so you can watch the reading width and theme change as you set them. It also has the agent panel's text size, shortcut hints (`shortcut_hints`), the CLI that runs AI actions and, inside a blog, the site and its publish command. The page's title switches to Shortcuts, and `Esc` goes back to the document where you left it. The pages link to `settings.json` and `keymap.json`.
 
 For deeper customization, Marknext reads optional configuration files from your config directory (also reachable via **Open Settings Folder** in the palette):
 

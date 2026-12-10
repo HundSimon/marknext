@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use nsh_base::{
-    ButtonElement, TabElement, TabsElement, TooltipElement, button, rich_editor::view::RichEditorClasses, tab, tabs, theme,
+    ButtonElement, TabElement, TabsElement, TooltipElement, RadioElement, button, radio, rich_editor::view::RichEditorClasses, tab, tabs, theme,
     tokens_of, tooltip,
 };
 use nsh_core::{
@@ -327,182 +327,187 @@ pub fn sidebar_tab(
         .active(|s| s.opacity(0.75))
         // Closures: the first tabs mount before the app's theme is set.
         .focus_visible(|s| s.border_color(move || theme().ring))
+        .child(steady_word(label, (14.0, 20.0), (FontWeight::MEDIUM, "font-medium"), active))
+}
+
+/// A page's title made of the pages' names: [`title_tab`]s on one line, the
+/// first starting at the text's edge.
+pub fn title_tabs(label: &'static str) -> TabsElement {
+    tabs().orientation(Axis::Horizontal).accessibility_label(label).flex_row().items_center().ml(px(-10.0))
+}
+
+/// One name of [`title_tabs`], at the size of a post's title.
+pub fn title_tab(
+    label: &'static str,
+    id: impl AsRef<str>,
+    active: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + 'static,
+) -> TabElement {
+    tab()
+        .selected(active)
+        .on_press(on_press)
+        .test_id(id.as_ref())
+        .accessibility_label(label)
+        .group()
+        .flex_shrink(0.0)
+        .flex_row()
+        .items_center()
+        .h(px(44.0))
+        .px(px(9.0))
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(clear_color())
+        .active(|s| s.opacity(0.75))
+        .focus_visible(|s| s.border_color(theme().ring))
+        .child(steady_word(label, (26.0, 36.0), (FontWeight::SEMIBOLD, "font-semibold"), active))
+}
+
+/// A word that is one choice of a `radio_group()`: the chosen one is stronger
+/// and a little heavier. Its 8pt edges are the group's to take back.
+pub fn choice_word(
+    label: &'static str,
+    id: impl AsRef<str>,
+    active: impl Fn() -> bool + Copy + 'static,
+    on_choose: impl Fn() + 'static,
+) -> RadioElement {
+    radio()
+        .checked(active)
+        .on_change(move |_: &bool| on_choose())
+        .test_id(id.as_ref())
+        .accessibility_label(Some(SharedString::from(label)))
+        .group()
+        .flex_shrink(0.0)
+        .flex_row()
+        .items_center()
+        .h(px(28.0))
+        .px(px(7.0))
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(clear_color())
+        .active(|s| s.opacity(0.75))
+        .focus_visible(|s| s.border_color(theme().ring))
+        .child(steady_word(label, (14.0, 20.0), (FontWeight::MEDIUM, "font-medium"), active))
+}
+
+/// A full-width choice of a `radio_group()`, filled while chosen as a chosen
+/// row of the sidebar is.
+pub fn choice_row(
+    id: impl AsRef<str>,
+    label: impl Into<SharedString>,
+    active: impl Fn() -> bool + Clone + 'static,
+    on_choose: impl Fn() + 'static,
+) -> RadioElement {
+    let (checked, fill) = (active.clone(), active);
+    radio()
+        .checked(checked)
+        .on_change(move |_: &bool| on_choose())
+        .test_id(id.as_ref())
+        .accessibility_label(Some(label.into()))
+        .flex_row()
+        .items_center()
+        .h(px(36.0))
+        .px(px(9.0))
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(clear_color())
+        .bg(move || if fill() { theme().accent } else { clear_color() })
+        .hover(|s| s.bg(theme().accent))
+        .active(|s| s.opacity(0.75))
+        .focus_visible(|s| s.border_color(theme().ring))
+}
+
+/// A word that gets heavier while `active`. It keeps the heavier word's
+/// width, so a change moves nothing around it. The pressable around it is the
+/// `group()` whose hover it answers.
+fn steady_word(
+    label: &'static str,
+    (size, line): (f32, f32),
+    (weight, class): (FontWeight, &'static str),
+    active: impl Fn() -> bool + Copy + 'static,
+) -> View {
+    view()
         .child(
-            view()
-                // Keeps the heavier word's width, so switching moves nothing.
-                .child(
-                    text(label)
-                        .text_sm()
-                        .font_weight(FontWeight::MEDIUM)
-                        .whitespace_nowrap()
-                        .invisible()
-                        .accessibility_elements_hidden(true),
-                )
-                .child(
-                    text(label)
-                        .absolute()
-                        .left(px(0.0))
-                        .top(px(0.0))
-                        .text_sm()
-                        .whitespace_nowrap()
-                        .app_class(move || SharedString::from(if active() { "font-medium" } else { "font-normal" }))
-                        .text_color(move || if active() { theme().foreground } else { theme().muted_foreground })
-                        .group_hover(|s| s.text_color(move || theme().foreground))
-                        .transition_colors()
-                        .duration(120.0),
-                ),
+            text(label)
+                .text_size(Points(size))
+                .line_height(px(line))
+                .font_weight(weight)
+                .whitespace_nowrap()
+                .invisible()
+                .accessibility_elements_hidden(true),
+        )
+        .child(
+            text(label)
+                .absolute()
+                .left(px(0.0))
+                .top(px(0.0))
+                .text_size(Points(size))
+                .line_height(px(line))
+                .whitespace_nowrap()
+                .app_class(move || SharedString::from(if active() { class } else { "font-normal" }))
+                .text_color(move || if active() { theme().foreground } else { theme().muted_foreground })
+                .group_hover(|s| s.text_color(move || theme().foreground))
+                .transition_colors()
+                .duration(120.0),
         )
 }
 
-/// A calm bordered card that groups related rows on a popover surface.
-pub fn card() -> View {
-    view()
-        .rounded(move || theme().radius)
-        .border_1()
-        .border_color(move || theme().border)
-        .bg(move || theme().background)
+/// A small muted link that opens a file in the system's editor: what it is
+/// for, then the file's name.
+pub fn file_link(lead: &'static str, file: &'static str, id: impl AsRef<str>, on_press: impl Fn() + 'static) -> ButtonElement {
+    small_link(id, format!("{lead} {file}"), on_press)
+        .gap(px(4.0))
+        .child(small_text(lead))
+        .child(small_text(file).text_color(move || theme().foreground))
+        .child(small_text("↗").text_size(Points(11.0)))
 }
 
-/// A subtle 1px horizontal separator between rows inside a [`card`].
+/// A small muted link that does what Escape does.
+pub fn back_link(
+    label: impl Fn() -> String + Clone + 'static,
+    id: impl AsRef<str>,
+    hints: Signal<bool>,
+    on_press: impl Fn() + 'static,
+) -> ButtonElement {
+    let shown = label.clone();
+    small_link(id, move || SharedString::from(label()), on_press)
+        .min_w(px(0.0))
+        .gap(px(6.0))
+        .child(when(hints, || shortcut_keys("escape").unwrap_or_else(view)))
+        .child(small_text(move || SharedString::from(shown())).min_w(px(0.0)).truncate())
+}
+
+fn small_link(id: impl AsRef<str>, label: impl IntoReactive<SharedString>, on_press: impl Fn() + 'static) -> ButtonElement {
+    let label = label.into_reactive();
+    button()
+        .on_press(on_press)
+        .test_id(id.as_ref())
+        .accessibility_label(move || Some(label.get()))
+        .group()
+        .flex_row()
+        .items_center()
+        .h(px(24.0))
+        // The frame is for the focus ring; the text keeps the page's edge.
+        .px(px(4.0))
+        .mx(px(-5.0))
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(clear_color())
+        .active(|s| s.opacity(0.75))
+        .focus_visible(|s| s.border_color(theme().ring))
+}
+
+fn small_text(content: impl IntoReactive<SharedString>) -> Text {
+    text(content)
+        .text_size(Points(12.0))
+        .line_height(px(18.0))
+        .whitespace_nowrap()
+        .text_color(move || theme().muted_foreground)
+        .group_hover(|s| s.text_color(move || theme().foreground))
+}
+
+/// A subtle 1px horizontal separator.
 pub fn hairline() -> View {
     view().w_full().h(px(1.0)).bg(move || theme().border)
-}
-
-/// A recessed track holding mutually exclusive [`segmented_option`] items.
-pub fn segmented_track() -> View {
-    view()
-        .flex_row()
-        .items_center()
-        .gap(px(2.0))
-        .p(px(2.0))
-        .rounded(move || theme().radius)
-        .bg(move || theme().muted)
-}
-
-/// One option inside a [`segmented_track`]; raised on the popover surface
-/// while active.
-pub fn segmented_option(
-    label: impl Into<SharedString>,
-    id: impl AsRef<str>,
-    role: Option<AccessibilityRole>,
-    active: impl Fn() -> bool + Clone + 'static,
-    on_press: impl Fn() + 'static,
-) -> impl IntoElement {
-    let label: SharedString = label.into();
-    let (selected, fill, edge, fg, weight) = (active.clone(), active.clone(), active.clone(), active.clone(), active);
-    button()
-        .on_press(on_press)
-        .selected(move || selected())
-        .role(role)
-        .test_id(id.as_ref())
-        .accessibility_label(Some(label.clone()))
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .h(px(26.0))
-        .px_3()
-        .rounded(px(6.0))
-        .bg(move || if fill() { theme().popover } else { theme().muted })
-        .border_1()
-        .border_color(move || if edge() { theme().border } else { theme().muted })
-        .hover(|s| s.bg(theme().accent))
-        .active(|s| s.opacity(0.8))
-        .focus_visible(|s| s.border_color(theme().ring))
-        .child(
-            text(label)
-                .text_xs()
-                .app_class(move || SharedString::from(if weight() { "font-medium" } else { "font-normal" }))
-                .text_color(move || if fg() { theme().foreground } else { theme().muted_foreground }),
-        )
-}
-
-/// A left-rail navigation item sitting on a `theme().muted` sidebar.
-pub fn nav_item(
-    label: impl Into<SharedString>,
-    id: impl AsRef<str>,
-    active: impl Fn() -> bool + Clone + 'static,
-    on_press: impl Fn() + 'static,
-) -> impl IntoElement {
-    let label: SharedString = label.into();
-    let (selected, fill, edge, fg, weight) = (active.clone(), active.clone(), active.clone(), active.clone(), active);
-    button()
-        .on_press(on_press)
-        .selected(move || selected())
-        .role(Some(AccessibilityRole::Tab))
-        .test_id(id.as_ref())
-        .accessibility_label(Some(label.clone()))
-        .flex_row()
-        .items_center()
-        .w_full()
-        .h(px(30.0))
-        .px_2()
-        .rounded(px(6.0))
-        .bg(move || if fill() { theme().popover } else { theme().muted })
-        .border_1()
-        .border_color(move || if edge() { theme().border } else { theme().muted })
-        .hover(|s| s.bg(theme().accent))
-        .active(|s| s.opacity(0.8))
-        .focus_visible(|s| s.border_color(theme().ring))
-        .child(
-            text(label)
-                .text_xs()
-                .app_class(move || SharedString::from(if weight() { "font-medium" } else { "font-normal" }))
-                .text_color(move || if fg() { theme().foreground } else { theme().muted_foreground }),
-        )
-}
-
-/// A full-width quiet borderless link for utility actions in a vertical rail.
-pub fn rail_link(
-    label: impl Into<SharedString>,
-    id: impl AsRef<str>,
-    on_press: impl Fn() + 'static,
-) -> impl IntoElement {
-    let label: SharedString = label.into();
-    button()
-        .on_press(on_press)
-        .test_id(id.as_ref())
-        .accessibility_label(Some(label.clone()))
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .w_full()
-        .h(px(26.0))
-        .px_2()
-        .rounded(px(6.0))
-        .border_1()
-        .border_color(nsh_core::color::rgba(0))
-        .hover(|s| s.bg(theme().accent))
-        .active(|s| s.opacity(0.75))
-        .focus_visible(|s| s.border_color(theme().ring))
-        .child(text(label).text_xs().flex_1().truncate().text_color(move || theme().muted_foreground))
-        .child(text("↗").text_xs().text_color(move || theme().muted_foreground).opacity(0.65))
-}
-
-/// A compact borderless inline link (`label ↗`) for horizontal rows and footers.
-pub fn inline_link(
-    label: impl Into<SharedString>,
-    id: impl AsRef<str>,
-    on_press: impl Fn() + 'static,
-) -> impl IntoElement {
-    let label: SharedString = label.into();
-    button()
-        .on_press(on_press)
-        .test_id(id.as_ref())
-        .accessibility_label(Some(label.clone()))
-        .flex_row()
-        .items_center()
-        .gap_1()
-        .flex_shrink_0()
-        .h(px(24.0))
-        .px_2()
-        .rounded(px(6.0))
-        .border_1()
-        .border_color(nsh_core::color::rgba(0))
-        .hover(|s| s.bg(theme().accent))
-        .active(|s| s.opacity(0.75))
-        .focus_visible(|s| s.border_color(theme().ring))
-        .child(text(label).text_xs().text_color(move || theme().muted_foreground))
-        .child(text("↗").text_xs().text_color(move || theme().muted_foreground).opacity(0.65))
 }
 
 /// A single tactile keycap pill (for example `Ctrl`, `Shift`, `P`, or `⌘`).

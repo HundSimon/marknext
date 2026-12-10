@@ -11,6 +11,7 @@ use std::{
 };
 
 mod blog;
+mod page;
 mod preferences;
 mod shortcuts;
 
@@ -28,6 +29,8 @@ use nsh_core::{
     prelude::*,
 };
 use serde_json::{Value, json};
+
+use page::Page;
 
 use crate::{
     agent::{
@@ -214,10 +217,21 @@ struct Ctx {
     config_dir: Option<PathBuf>,
     /// Active keybindings (defaults merged with `keymap.json`).
     bindings: Rc<Vec<Binding>>,
-    /// The settings dialog shows.
-    settings_open: Signal<bool>,
-    /// The keyboard shortcuts reference dialog shows.
-    shortcuts_open: Signal<bool>,
+    /// The page in the document's place, if one shows.
+    page: Signal<Option<Page>>,
+    /// The focus is on the page.
+    page_focused: Signal<bool>,
+    /// The focus is in the agent panel.
+    panel_focused: Signal<bool>,
+    /// A page was left and the document is about to show again.
+    returning: Rc<Cell<bool>>,
+    page_ref: ElementRef,
+    page_scroll_ref: ElementRef,
+    /// How far the page is scrolled, and how much of it shows.
+    page_scroll: Rc<Cell<(f32, f32)>>,
+    /// What the shortcuts are narrowed to.
+    shortcut_filter: Signal<String>,
+    shortcut_filter_ref: ElementRef,
     /// Whether keycap hints and shortcut tooltips show in chrome.
     shortcut_hints: Signal<bool>,
     /// Light, dark or the system's, as `settings.json` has it.
@@ -427,8 +441,14 @@ impl Ctx {
         Some(path.strip_prefix(self.workspace.get_untracked()?).ok()?.to_path_buf())
     }
 
-    /// Selects the document's file in the file tree and posts list.
+    /// Selects the document's file in the file tree and posts list, or
+    /// nothing while a page shows in its place.
     fn select_in_tree(&self) {
+        if self.page.get_untracked().is_some() {
+            self.tree_selected.set(None);
+            self.post_selected.set(None);
+            return;
+        }
         self.tree_selected.set(self.relative_file().map(|p| SharedString::from(p.to_string_lossy().into_owned())));
         let post_id = self
             .document
@@ -773,7 +793,23 @@ impl Ctx {
         self.palette.set(None);
     }
 
+    /// Runs `then` once what changes now has rendered. The window owns it:
+    /// what asks for it is often the key or view that the change takes away.
+    fn once_rendered(&self, then: impl FnOnce(&Ctx) + 'static) {
+        let ctx = self.clone();
+        self.ai.owner.run(|| after_answer(move || then(&ctx)));
+    }
+
+    /// Focuses the document, or the page in its place.
     fn focus_document(&self) {
+        if self.page.get_untracked().is_some() {
+            self.focus_page();
+            return;
+        }
+        if self.returning.get() {
+            self.once_rendered(Ctx::focus_document);
+            return;
+        }
         if self.source_mode.get_untracked() {
             if let Some(api) = self.source_ref.api::<EditorApi>() {
                 api.focus();
@@ -808,7 +844,7 @@ impl Ctx {
         order.push(Place::Panel);
         let now = if self.sidebar_focused.get_untracked() {
             Place::Sidebar
-        } else if self.document_focused.get_untracked() || !self.panel_shown.get_untracked() {
+        } else if self.document_focused.get_untracked() || self.page_focused.get_untracked() || !self.panel_shown.get_untracked() {
             Place::Document
         } else {
             Place::Panel
@@ -953,6 +989,15 @@ impl Ctx {
     }
 
     fn open_path(&self, path: PathBuf) {
+        if self.page.get_untracked().is_some() {
+            // The document under the page is the one asked for: show it as
+            // it was left.
+            let full = std::path::absolute(&path).ok();
+            if full.is_some() && full == self.document.path().and_then(|p| std::path::absolute(p).ok()) {
+                self.close_page();
+                return;
+            }
+        }
         if !self.leave_document() {
             return;
         }
@@ -963,6 +1008,7 @@ impl Ctx {
         }
         match self.document.load(path.clone()) {
             Ok(()) => {
+                self.leave_page();
                 let absolute = std::path::absolute(&path).unwrap_or(path.clone());
                 let inside = self.workspace.get_untracked().is_some_and(|root| absolute.starts_with(root));
                 if !inside {
@@ -1002,6 +1048,7 @@ impl Ctx {
         if !self.leave_document() {
             return;
         }
+        self.leave_page();
         self.source_mode.set(false);
         self.fm_details_open.set(false);
         if let Err(e) = self.document.replace(None, "") {
@@ -1223,6 +1270,7 @@ impl Ctx {
     }
 
     fn run(&self, id: &str) {
+        self.leave_page_for(id);
         if let Some(path) = id.strip_prefix("open:") {
             self.open_path(PathBuf::from(path));
             return;
@@ -1267,7 +1315,7 @@ impl Ctx {
                     self.open_palette(PaletteMode::Commands);
                 }
             }
-            "help::Shortcuts" => self.toggle_shortcuts(),
+            "help::Shortcuts" => self.toggle_page(Page::Shortcuts),
             "file::New" => self.new_file(),
             "file::Open" => self.open(),
             "file::Save" => self.save(),
@@ -1307,7 +1355,7 @@ impl Ctx {
             "view::LargerAgentText" => self.set_agent_text_size(ui::agent_text_step(self.panel.text_size.get_untracked(), 1.0)),
             "view::SmallerAgentText" => self.set_agent_text_size(ui::agent_text_step(self.panel.text_size.get_untracked(), -1.0)),
             "view::ResetAgentText" => self.set_agent_text_size(ui::AGENT_TEXT_SIZE),
-            "settings::Open" => self.toggle_settings(),
+            "settings::Open" => self.toggle_page(Page::Settings),
             _ if self.run_blog(id) => {}
             "file::RevealSettings" => match self.config_dir.clone() {
                 Some(dir) => {
@@ -1433,12 +1481,17 @@ fn find_button(
 }
 
 fn bind(ctx: &Ctx, bindings: &[Binding], region: Region) {
+    bind_where(ctx, bindings, |b| b.region == region);
+}
+
+/// Binds the keys of the `bindings` that `which` picks to their commands.
+fn bind_where(ctx: &Ctx, bindings: &[Binding], which: impl Fn(&Binding) -> bool) {
     let options = KeyOptions {
         scope: KeyScope::App,
         over_focused: OverFocused::Always,
         ..KeyOptions::default()
     };
-    for binding in bindings.iter().filter(|b| b.region == region) {
+    for binding in bindings.iter().filter(|b| which(b)) {
         let ctx = ctx.clone();
         let id = binding.command;
         on_key_with(&binding.key, options, move |_| ctx.run(id));
@@ -1579,8 +1632,15 @@ pub fn shell() -> impl IntoElement {
         stats_timer: Rc::new(RefCell::new(None)),
         config_dir: config_dir.clone(),
         bindings: bindings.clone(),
-        settings_open: signal(false),
-        shortcuts_open: signal(false),
+        page: signal(None),
+        page_focused: signal(false),
+        panel_focused: signal(false),
+        returning: Rc::new(Cell::new(false)),
+        page_ref: element_ref(),
+        page_scroll_ref: element_ref(),
+        page_scroll: Rc::new(Cell::new((0.0, 0.0))),
+        shortcut_filter: signal(String::new()),
+        shortcut_filter_ref: element_ref(),
         shortcut_hints: signal(shortcut_hints),
         appearance: signal(appearance),
         ai_runner: signal(ai_config.chosen.clone()),
@@ -1645,6 +1705,22 @@ pub fn shell() -> impl IntoElement {
         let bindings = bindings.clone();
         move || {
             bind(&ctx, &bindings, Region::Document);
+            view()
+        }
+    };
+
+    // A page keeps the document's keys that open something else, and the
+    // find key goes to its filter.
+    let page_keys = {
+        let ctx = ctx.clone();
+        let bindings = bindings.clone();
+        move || {
+            bind_where(&ctx, &bindings, |b| page::PAGE_KEYS.contains(&b.command));
+            for binding in bindings.iter().filter(|b| b.command == "find::Find") {
+                let ctx = ctx.clone();
+                let options = KeyOptions { scope: KeyScope::App, over_focused: OverFocused::Always, ..KeyOptions::default() };
+                on_key_with(&binding.key, options, move |_| ctx.focus_page());
+            }
             view()
         }
     };
@@ -2346,6 +2422,7 @@ pub fn shell() -> impl IntoElement {
                         // Return goes there.
                         .on_selected_change(move |id: &SharedString| {
                             if let Some(pos) = model.with_untracked(|(_, _, map)| map.get(id).copied()) {
+                                go.leave_page();
                                 go.document.go_to_heading(pos);
                             }
                         })
@@ -2514,8 +2591,11 @@ pub fn shell() -> impl IntoElement {
         }
     };
     let title = {
-        let (title, dirty, source_mode) = (ctx.title, ctx.dirty, ctx.source_mode);
+        let (title, dirty, source_mode, page) = (ctx.title, ctx.dirty, ctx.source_mode, ctx.page);
         move || {
+            if let Some(page) = page.get() {
+                return page.title().to_owned();
+            }
             let mut text = title.get();
             if dirty.get() {
                 text.push_str(" •");
@@ -2528,6 +2608,23 @@ pub fn shell() -> impl IntoElement {
     };
 
     let (on_new_agent_tab, on_agent_empty) = (ctx.clone(), ctx.clone());
+    let panel_area = element_ref();
+    let panel_focused = ctx.panel_focused;
+    panel_area.on_focus_in(move || panel_focused.set(true));
+    panel_area.on_focus_out(move || panel_focused.set(false));
+
+    let page = ctx.page;
+    let page_shown = move || page.get().is_some();
+    // Escape leaves a page, unless something over it or the terminal, whose
+    // programs use the key, wants it.
+    let page_escapes = {
+        let (palette, compare) = (ctx.palette, ctx.compare);
+        computed(move || page_shown() && !panel_focused.get() && palette.with(Option::is_none) && compare.with(Option::is_none))
+    };
+    let finding = {
+        let open = ctx.find.open;
+        computed(move || open.get() && !page_shown())
+    };
 
     view()
         .flex_1()
@@ -2573,20 +2670,33 @@ pub fn shell() -> impl IntoElement {
                         ))
                         .child(when(ctx.conflict, banner))
                         .child(
-                            view().flex_1().min_h(px(0.0)).items_center().child(
-                                view()
-                                    .flex_1()
-                                    .min_h(px(0.0))
-                                    .w_full()
-                                    .max_w({
-                                        let width = ctx.column_width;
-                                        move || px(width.get())
-                                    })
-                                    .px_8()
-                                    .child(when(ctx.find.open, find_bar))
-                                    .child(document_view)
-                                    .child(dynamic(preview)),
-                            ),
+                            view()
+                                .flex_1()
+                                .min_h(px(0.0))
+                                .child(
+                                    view()
+                                        .flex_1()
+                                        .min_h(px(0.0))
+                                        .items_center()
+                                        // Under a page the document keeps its
+                                        // layout, and so its scroll position.
+                                        .style_when(page_shown, |s| s.invisible())
+                                        .child(
+                                            view()
+                                                .flex_1()
+                                                .min_h(px(0.0))
+                                                .w_full()
+                                                .max_w({
+                                                    let width = ctx.column_width;
+                                                    move || px(width.get())
+                                                })
+                                                .px_8()
+                                                .child(when(ctx.find.open, find_bar))
+                                                .child(document_view)
+                                                .child(dynamic(preview)),
+                                        ),
+                                )
+                                .child(when(page_shown, page::page_view(&ctx))),
                         ),
                 ))
                 .child(
@@ -2594,7 +2704,7 @@ pub fn shell() -> impl IntoElement {
                         .size(px(460.0))
                         .min_size(px(240.0))
                         .visible(ctx.panel_shown)
-                        .child(panel.view(
+                        .child(view().flex_1().min_w(px(0.0)).min_h(px(0.0)).element_ref(&panel_area).child(panel.view(
                             ctx.shortcut_hints,
                             ctx.shortcut("agent::NewTab"),
                             ctx.shortcut("agent::CloseTab"),
@@ -2603,7 +2713,7 @@ pub fn shell() -> impl IntoElement {
                                 on_agent_empty.panel_shown.set(false);
                                 on_agent_empty.focus_document();
                             },
-                        )),
+                        ))),
                 ),
         )
         .child(
@@ -2619,7 +2729,7 @@ pub fn shell() -> impl IntoElement {
                 .child(
                     text({
                         let hint = ctx.hint;
-                        move || hint.get()
+                        move || if page_shown() { String::new() } else { hint.get() }
                     })
                     .test_id("hint")
                     .text_xs()
@@ -2630,7 +2740,7 @@ pub fn shell() -> impl IntoElement {
                 .child(
                     text({
                         let words = ctx.words;
-                        move || words.get()
+                        move || if page_shown() { String::new() } else { words.get() }
                     })
                     .test_id("words")
                     .text_xs()
@@ -2639,9 +2749,9 @@ pub fn shell() -> impl IntoElement {
                 ),
         )
         .child(when(document_focused, document_keys))
-        .child(when(ctx.find.open, find_keys))
+        .child(when(finding, find_keys))
+        .child(when(ctx.page_focused, page_keys))
+        .child(when(page_escapes, page::escape_key(&ctx)))
         .child(when(palette_open, palette))
         .child(when(compare_open, compare))
-        .child(when(ctx.settings_open, preferences::settings_dialog(&ctx)))
-        .child(when(ctx.shortcuts_open, shortcuts::shortcuts_dialog(&ctx)))
 }
