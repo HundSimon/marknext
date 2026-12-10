@@ -133,7 +133,7 @@ gets a line of its own for the text in between.
 Hexo uses the post's asset folder when `post_asset_folder` is on, and `source/images/<post>/` when it is off. Jekyll
 uses `assets/images/<post>/`. Links that start with `/` show the image from those folders.
 
-**The posts list** ("Show Posts", or the Posts tab of the sidebar) lists the site's posts, newest first, with date,
+**The posts list** ("Show Posts", or the Posts tab of the sidebar) lists the site's posts, newest first by date and time, with date,
 draft state and tags. Type in its filter to narrow it: words match titles, `#tag` matches a tag, and `draft` shows
 drafts. The status line's right end counts the words and reading time of the text, leaving out front matter and
 shortcodes.

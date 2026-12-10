@@ -23,6 +23,9 @@ pub struct Post {
     pub title: String,
     /// `2026-12-09`, or empty when it has none.
     pub date: String,
+    /// The moment of its date, time included, in milliseconds after the
+    /// epoch: what the list is sorted by.
+    pub moment: Option<i64>,
     pub draft: bool,
     pub tags: Vec<String>,
     pub categories: Vec<String>,
@@ -93,18 +96,16 @@ pub fn read(site: &Site, path: &Path, text: &str) -> Post {
     let stem = if super::is_bundle(path) { path.parent().and_then(Path::file_name) } else { path.file_stem() };
     let stem = stem.map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let title = get(keys.title).map(|t| t.text()).filter(|t| !t.trim().is_empty()).unwrap_or_else(|| stem.clone());
-    let mut date = get(keys.date).map(|d| time::day_of(&d.text())).unwrap_or_default();
-    if date.is_empty() {
-        // Jekyll and Docusaurus date a post by its name.
-        date = time::day_of(&stem);
-    }
+    // Jekyll and Docusaurus date a post by its name.
+    let dated = get(keys.date).map(|d| d.text()).filter(|d| time::style_of(d).is_some()).unwrap_or(stem);
     Post {
         draft: site.is_draft(path, fm.as_ref()),
         tags: get(keys.tags).map(|t| t.list()).unwrap_or_default(),
         categories: keys.categories.and_then(get).map(|c| c.list()).unwrap_or_default(),
         path: path.to_path_buf(),
         title,
-        date,
+        date: time::day_of(&dated),
+        moment: time::moment_of(&dated),
     }
 }
 
@@ -129,7 +130,7 @@ pub fn scan(site: &Site) -> Vec<Post> {
             Some(read(site, path, &text))
         })
         .collect();
-    posts.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())));
+    posts.sort_by(|a, b| b.moment.cmp(&a.moment).then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())));
     posts
 }
 
@@ -251,6 +252,28 @@ mod tests {
         assert!(matches(&posts[1], "#go fir"));
         assert!(!matches(&posts[0], "#go"));
         assert!(matches(&posts[2], "draft"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn posts_of_one_day_are_listed_by_their_time() {
+        let dir = std::env::temp_dir().join(format!("marknext-posts-time-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let posts = dir.join("content/posts");
+        fs::create_dir_all(&posts).unwrap();
+        // Named so that neither the titles nor the files are in the order wanted.
+        for (name, date) in [
+            ("a-morning", "2026-03-04T08:00:00+08:00"),
+            ("b-evening", "2026-03-04T21:00:00+08:00"),
+            ("c-noon", "2026-03-04T12:00:00+08:00"),
+            ("d-day-before", "2026-03-03T23:00:00+08:00"),
+        ] {
+            fs::write(posts.join(format!("{name}.md")), format!("+++\ntitle = \"{name}\"\ndate = {date}\n+++\n")).unwrap();
+        }
+        let listed = scan(&Site::at(Kind::Hugo, &dir));
+        let titles: Vec<&str> = listed.iter().map(|p| p.title.as_str()).collect();
+        assert_eq!(titles, ["b-evening", "c-noon", "a-morning", "d-day-before"]);
+        assert_eq!(listed[0].date, "2026-03-04");
         fs::remove_dir_all(dir).unwrap();
     }
 

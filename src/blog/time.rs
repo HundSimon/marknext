@@ -1,6 +1,6 @@
 //! The local time, written the way a site's dates already are.
 
-use chrono::{DateTime, FixedOffset, Utc};
+use chrono::{DateTime, FixedOffset, NaiveDate, NaiveTime, Utc};
 
 /// The time now in the system's time zone (UTC where the offset cannot
 /// be read).
@@ -74,11 +74,44 @@ pub fn format(time: &DateTime<FixedOffset>, style: Style) -> String {
     }
 }
 
-/// The first ten characters of a date (`2026-12-09`), for sorting and
-/// showing; empty when it is not one.
+/// The first ten characters of a date (`2026-12-09`), for showing;
+/// empty when it is not one.
 pub fn day_of(value: &str) -> String {
     let s = value.trim().trim_matches(['"', '\'']);
     if style_of(s).is_some() { s[..10].to_owned() } else { String::new() }
+}
+
+/// The moment a date names, in milliseconds after the epoch, for sorting.
+/// A day alone is its midnight, and a time without an offset is in the
+/// system's time zone.
+pub fn moment_of(value: &str) -> Option<i64> {
+    let s = value.trim().trim_matches(['"', '\'']);
+    let day = NaiveDate::parse_from_str(s.get(..10)?, "%Y-%m-%d").ok()?;
+    let rest = s[10..].trim_start_matches(['T', 't', ' ']);
+    let (time, zone) = NaiveTime::parse_and_remainder(rest, "%H:%M:%S%.f")
+        .or_else(|_| NaiveTime::parse_and_remainder(rest, "%H:%M"))
+        .unwrap_or((NaiveTime::MIN, ""));
+    let written = day.and_time(time).and_utc();
+    let offset = offset_of(zone.trim()).unwrap_or_else(|| local_offset(written.timestamp()));
+    Some(written.timestamp_millis() - i64::from(offset) * 1000)
+}
+
+/// The seconds east of UTC that `Z`, `+08:00`, `+0800` or `+8` stands for.
+fn offset_of(zone: &str) -> Option<i32> {
+    if zone.eq_ignore_ascii_case("z") || zone.eq_ignore_ascii_case("utc") {
+        return Some(0);
+    }
+    let (sign, digits) = match zone.strip_prefix('-') {
+        Some(digits) => (-1, digits),
+        None => (1, zone.strip_prefix('+')?),
+    };
+    let (hours, minutes) = match digits.split_once(':') {
+        Some(parts) => parts,
+        None if digits.len() > 2 => digits.split_at_checked(digits.len() - 2)?,
+        None => (digits, "0"),
+    };
+    let (hours, minutes) = (hours.parse::<u8>().ok()?, minutes.parse::<u8>().ok()?);
+    Some(sign * (i32::from(hours) * 3600 + i32::from(minutes) * 60))
 }
 
 #[cfg(test)]
@@ -95,5 +128,20 @@ mod tests {
         assert_eq!(style_of("yesterday"), None);
         assert_eq!(day_of("'2025-03-04 10:00'"), "2025-03-04");
         assert!(now().timestamp() > 0);
+    }
+
+    #[test]
+    fn moments_keep_the_time_and_the_offset() {
+        let noon = moment_of("2026-12-09T12:00:00Z");
+        assert_eq!(noon, Some(DateTime::parse_from_rfc3339("2026-12-09T12:00:00Z").unwrap().timestamp_millis()));
+        for same in ["2026-12-09T20:00:00+08:00", "2026-12-09 20:00:00 +0800", "'2026-12-09 20:00 +8'", "2026-12-09T08:30:00.000-03:30"] {
+            assert_eq!(moment_of(same), noon, "{same}");
+        }
+        assert!(moment_of("2026-12-09 14:30:01") > moment_of("2026-12-09 14:30:00"));
+        assert!(moment_of("2026-12-09 14:30") > moment_of("2026-12-09"));
+        assert_eq!(moment_of("2026-12-09"), moment_of("2026-12-09 00:00:00"));
+        assert_eq!(moment_of("2026-01-02-first"), moment_of("2026-01-02"));
+        assert_eq!(moment_of("yesterday"), None);
+        assert_eq!(moment_of("2026-12-你好"), None);
     }
 }
