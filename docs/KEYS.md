@@ -154,8 +154,9 @@ folder. In a repository the files are those git lists, so ignored files stay out
 
 The sidebar shows the folder's Markdown files or the document's outline. In the files, Enter opens a file and the
 arrows move and open folders. In the outline, moving to a heading scrolls the document there and Enter puts the
-cursor in it. Search in Files uses `rg`, or `grep` where rg is not installed; picking a result opens the file with
-the match selected.
+cursor in it. With the focus on the sidebar's tabs (Shift+Tab from the files or the outline), the left and right
+arrows switch between them and Enter goes into the list. Search in Files uses `rg`, or `grep` where rg is not
+installed; picking a result opens the file with the match selected.
 
 Started without a file, Marknext opens the last workspace and file, with the cursor where it was. On Linux it runs
 once: `marknext notes.md` while it runs opens `notes.md` in the window that is already open.

@@ -4,10 +4,14 @@
 
 use std::collections::BTreeMap;
 
-use nsh_base::{ButtonElement, TooltipElement, button, rich_editor::view::RichEditorClasses, theme, tokens_of, tooltip};
+use nsh_base::{
+    ButtonElement, TabElement, TabsElement, TooltipElement, button, rich_editor::view::RichEditorClasses, tab, tabs, theme,
+    tokens_of, tooltip,
+};
 use nsh_core::{
     color::{Hsla, rgba},
     element::{AdaptiveColor, desktop::current_window},
+    geometry::Axis,
     prelude::*,
 };
 
@@ -114,10 +118,6 @@ fn adaptive_rgba(light: u32, dark: u32) -> AdaptiveColor {
 /// Sidebar surface colors matching `theme.json`'s `--sidebar*` OKLCH tokens.
 pub fn sidebar_surface() -> AdaptiveColor {
     adaptive_rgba(0xf6f4f1ff, 0x161412ff)
-}
-
-pub fn sidebar_track() -> AdaptiveColor {
-    adaptive_rgba(0xeceae7ff, 0x110f0cff)
 }
 
 pub fn sidebar_pill() -> AdaptiveColor {
@@ -295,54 +295,62 @@ pub fn quiet_button(
         .child(text(label).text_xs().text_color(move || theme().muted_foreground))
 }
 
-/// A recessed segmented track tuned for the full-height sidebar surface.
-pub fn sidebar_segmented_track() -> View {
-    view()
-        .flex_row()
-        .items_center()
-        .w_full()
-        .gap(px(2.0))
-        .p(px(2.0))
-        .rounded(move || theme().radius)
-        .bg(sidebar_track)
+/// The sidebar's tab list: plain words on one line with the document's name.
+/// Its 2pt inset and a tab's 8pt padding start the first word at the text
+/// edge of the rows below (`px_4` and their 10pt padding).
+pub fn sidebar_tabs() -> TabsElement {
+    tabs().orientation(Axis::Horizontal).accessibility_label("Sidebar").flex_row().items_center().pl(px(2.0))
 }
 
-/// One equal-width tab inside a [`sidebar_segmented_track`]; lifts cleanly on
-/// the warm neutral palette without high-chroma underlines.
-pub fn sidebar_segmented_tab(
-    label: impl Into<SharedString>,
+/// One word of [`sidebar_tabs`]: the shown view's is stronger and a little
+/// heavier, and the others take its color under the pointer.
+pub fn sidebar_tab(
+    label: &'static str,
     id: impl AsRef<str>,
-    active: impl Fn() -> bool + Clone + 'static,
+    active: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
-) -> ButtonElement {
-    let label: SharedString = label.into();
-    let (selected, fill, edge, fg, weight) = (active.clone(), active.clone(), active.clone(), active.clone(), active);
-    button()
+) -> TabElement {
+    tab()
+        .selected(active)
         .on_press(on_press)
-        .selected(move || selected())
-        .role(Some(AccessibilityRole::Tab))
         .test_id(id.as_ref())
-        .accessibility_label(Some(label.clone()))
-        .flex_1()
-        .min_w(px(0.0))
+        .accessibility_label(label)
+        .group()
+        .flex_shrink(0.0)
         .flex_row()
         .items_center()
-        .justify_center()
-        .h(px(24.0))
-        .px_2()
+        .h(px(28.0))
+        .px(px(7.0))
         .rounded(px(6.0))
-        .bg(move || if fill() { sidebar_pill() } else { clear_color() })
         .border_1()
-        .border_color(move || if edge() { sidebar_pill_border() } else { clear_color() })
-        .hover(|s| s.bg(sidebar_hover()))
-        .active(|s| s.opacity(0.8))
-        .focus_visible(|s| s.border_color(theme().ring))
+        .border_color(clear_color())
+        .active(|s| s.opacity(0.75))
+        // Closures: the first tabs mount before the app's theme is set.
+        .focus_visible(|s| s.border_color(move || theme().ring))
         .child(
-            text(label)
-                .text_xs()
-                .truncate()
-                .app_class(move || SharedString::from(if weight() { "font-medium" } else { "font-normal" }))
-                .text_color(move || if fg() { theme().foreground } else { theme().muted_foreground }),
+            view()
+                // Keeps the heavier word's width, so switching moves nothing.
+                .child(
+                    text(label)
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .whitespace_nowrap()
+                        .invisible()
+                        .accessibility_elements_hidden(true),
+                )
+                .child(
+                    text(label)
+                        .absolute()
+                        .left(px(0.0))
+                        .top(px(0.0))
+                        .text_sm()
+                        .whitespace_nowrap()
+                        .app_class(move || SharedString::from(if active() { "font-medium" } else { "font-normal" }))
+                        .text_color(move || if active() { theme().foreground } else { theme().muted_foreground })
+                        .group_hover(|s| s.text_color(move || theme().foreground))
+                        .transition_colors()
+                        .duration(120.0),
+                ),
         )
 }
 

@@ -474,8 +474,9 @@ impl Ctx {
             self.sidebar.set(Some(Sidebar::Files));
         }
         let ctx = self.clone();
-        // A sidebar just shown lays its tree out in the next frame.
-        set_timeout(Duration::ZERO, move || {
+        // A view just switched to has no tree until this change has rendered; a
+        // timer with no delay fires before that.
+        after_answer(move || {
             let tree = match ctx.sidebar.get_untracked() {
                 Some(Sidebar::Outline) => &ctx.outline_ref,
                 Some(Sidebar::Posts) => &ctx.posts_ref,
@@ -487,7 +488,14 @@ impl Ctx {
         });
     }
 
+    /// Shows `what` in the sidebar and moves the focus into it.
     fn show_sidebar(&self, what: Sidebar) {
+        self.switch_sidebar(what);
+        self.focus_sidebar();
+    }
+
+    /// Shows `what` in the sidebar and leaves the focus where it is.
+    fn switch_sidebar(&self, what: Sidebar) {
         match what {
             Sidebar::Files => self.index_files(),
             Sidebar::Outline => self.update_outline(),
@@ -495,7 +503,6 @@ impl Ctx {
         }
         self.sidebar.set(Some(what));
         self.remember();
-        self.focus_sidebar();
     }
 
     /// Runs a search for `query` a moment after the last keystroke.
@@ -2366,16 +2373,30 @@ pub fn shell() -> impl IntoElement {
         area.on_focus_in(move || focused.set(true));
         area.on_focus_out(move || focused.set(false));
         let shown = ctx.sidebar;
+        let tabs = element_ref();
+        let tabs_focused = signal(false);
+        tabs.on_focus_in(move || tabs_focused.set(true));
+        tabs.on_focus_out(move || tabs_focused.set(false));
         let tab = {
             let ctx = ctx.clone();
             move |label: &'static str, what: Sidebar, cmd_id: &'static str| {
                 let run_ctx = ctx.clone();
                 let key = ctx.shortcut(cmd_id);
-                ui::sidebar_segmented_tab(
+                ui::sidebar_tab(
                     label,
                     format!("sidebar-{}", what.name()),
                     move || shown.get() == Some(what),
-                    move || run_ctx.show_sidebar(what),
+                    move || {
+                        // The arrow keys press each tab they reach, so the
+                        // focus stays on the tabs; Enter goes into the list.
+                        if !tabs_focused.get_untracked() {
+                            run_ctx.show_sidebar(what);
+                        } else if shown.get_untracked() == Some(what) {
+                            run_ctx.focus_sidebar();
+                        } else {
+                            run_ctx.switch_sidebar(what);
+                        }
+                    },
                 )
                 .tooltip(ui::shortcut_tooltip(format!("Show {label}"), key, ctx.shortcut_hints))
             }
@@ -2390,15 +2411,15 @@ pub fn shell() -> impl IntoElement {
             .bg(ui::sidebar_surface)
             .border_r_1()
             .border_color(move || theme().border)
-            .child(ui::sidebar_top_bar(dynamic(move || {
-                let mut track = ui::sidebar_segmented_track()
+            .child(ui::sidebar_top_bar(view().element_ref(&tabs).child(
+                ui::sidebar_tabs()
                     .child(tab("Files", Sidebar::Files, "view::ShowFiles"))
-                    .child(tab("Outline", Sidebar::Outline, "view::ShowOutline"));
-                if site.get().is_some() {
-                    track = track.child(tab("Posts", Sidebar::Posts, "view::ShowPosts"));
-                }
-                track.into_element()
-            })))
+                    .child(tab("Outline", Sidebar::Outline, "view::ShowOutline"))
+                    .child(when(
+                        move || site.with(Option::is_some),
+                        move || tab("Posts", Sidebar::Posts, "view::ShowPosts"),
+                    )),
+            )))
             .child(dynamic(move || match shown.get() {
                 Some(Sidebar::Outline) => untracked(&outline_tree),
                 Some(Sidebar::Posts) => untracked(&posts_list),
