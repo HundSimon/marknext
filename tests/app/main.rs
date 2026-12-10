@@ -10,6 +10,7 @@ mod ask;
 mod blog;
 mod draft;
 mod hygiene;
+mod pages;
 mod perf_spike;
 mod settings;
 mod ui_polish;

@@ -208,6 +208,15 @@ impl Ctx {
         } else if self.open_line() {
             line.step.set(Some(Step::Asking));
         }
+        self.focus_after_page();
+    }
+
+    /// Asked from a page: the focus moves on once the document shows again,
+    /// to the line or, when none opened, to the document.
+    fn focus_after_page(&self) {
+        if self.returning.get() {
+            self.once_rendered(|ctx| if ctx.ask.is_open() { ctx.ask.take_focus() } else { ctx.focus_document() });
+        }
     }
 
     /// Asks with an action of the user's own (`settings.json`).
@@ -219,6 +228,7 @@ impl Ctx {
                 below: action.mode == Mode::Below,
             });
         }
+        self.focus_after_page();
     }
 
     /// Makes room for the line under the text at the cursor. What was asked

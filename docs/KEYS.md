@@ -1,8 +1,8 @@
 # Keys
 
 `mod` is Ctrl on Linux and Windows and Cmd on macOS. Every command is also in the palette (Ctrl+Shift+P), with its
-active shortcut shown beside it as keycaps; press `mod+shift+/` to open the live, searchable **Keyboard Shortcuts**
-reference.
+active shortcut shown beside it as keycaps; press `mod+shift+/` to see all of them on the **Shortcuts**
+page, which you can filter.
 
 Two keys differ on macOS, where the system already uses Cmd+H (hide the app) and Cmd+Shift+` (switch windows): find
 and replace is Cmd+Alt+F there, and inline code is Cmd+E.
@@ -14,7 +14,7 @@ These work whether the document or the agent panel has the focus.
 | Key | Command |
 |---|---|
 | mod+shift+p | Show all commands |
-| mod+shift+/ | Keyboard shortcuts reference |
+| mod+shift+/ | Shortcuts page |
 | mod+, | Settings |
 | ctrl+` | Toggle the agent panel |
 | mod+shift+l | Toggle the sidebar |
@@ -163,15 +163,24 @@ once: `marknext notes.md` while it runs opens `notes.md` in the window that is a
 
 ## Settings
 
-mod+, (or "Settings…" in the palette) toggles the two-pane settings modal: **Appearance** (visual system/light/dark
-theme picker, reading-width presets and fine stepper, agent terminal text size, and a **Shortcut hints** toggle to show
-or hide keycap hints and tooltips across the palette, chrome controls, and dialogs), **AI Actions** (radio list of
-configured inline AI runners with their commands and availability), and a contextual **Blog** tab shown only when the
-open file or folder belongs to a blog. Each change takes effect immediately. Appearance, shortcut hints (`shortcut_hints`),
-and the AI runner are written to `settings.json` in the config folder, preserving every other key; column width and agent
-text size are kept with the session. Agent profiles, custom AI commands/actions, blog publish commands, and keybindings
-live in `settings.json` and `keymap.json`, linked from the modal's navigation rail alongside the **Shortcuts** reference,
-and take effect at the next start.
+mod+, (or "Settings…" in the palette) shows Settings in the document's place, in the same text column. It sets the
+theme, the reading width (a preset or 80-point steps), the agent panel's text size, whether keycap hints and tooltips
+show, and which CLI runs the AI actions. Inside a blog it also lists the blog's folder and its publish command.
+
+mod+shift+/ shows Shortcuts the same way: every key, grouped by the keys you hold down with it, following your
+`keymap.json`. A dot marks the ones that also work in the agent panel. Type to filter by command (`table`), key (`f3`)
+or whole shortcut (`ctrl+b`); the filter also finds commands that have no key. The up, down and page keys scroll the
+list while you type.
+
+The page's title switches between the two. Escape goes back to the document as you left it, with the same caret,
+scroll position and undo history; on Shortcuts it clears the filter first. Pressing a page's own key again also goes
+back, and so does opening a file or running a command that works on the text. In the agent panel, Escape still goes to
+the program running there.
+
+Each change takes effect immediately. Theme, shortcut hints (`shortcut_hints`) and the AI runner are written to
+`settings.json` in the config folder, preserving every other key; the column width and agent text size are kept with
+the session. Agent profiles, custom AI commands and actions, and the publish command are in `settings.json`, and keys
+are in `keymap.json`. Each page links to its file, and changes to the files take effect at the next start.
 
 ## Changing keys
 

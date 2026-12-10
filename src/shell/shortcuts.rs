@@ -1,66 +1,74 @@
-//! The keyboard shortcuts reference modal (`Ctrl+Shift+/` / `⇧⌘/`): a live,
-//! searchable list of every command and its active bindings from the defaults
-//! merged with `keymap.json`, plus built-in editor and contextual keys.
+//! The Shortcuts page (`Ctrl+Shift+/` / `⇧⌘/`), which shows in the document's
+//! place: every key that does something, grouped by the keys held down with
+//! it, so each row names only the last one. It follows the live bindings (the
+//! defaults merged with `keymap.json`) and adds the editor's own keys. The
+//! filter also finds the commands no key runs.
 
-use nsh_base::{dialog, input, theme};
+use nsh_base::{input, theme};
 use nsh_core::{
     element::{KeyOptions, KeyScope},
-    keymap::{OverFocused, When},
+    keymap::{Keystroke, Modifiers, OverFocused, When},
     platform::Os,
     prelude::*,
 };
 
 use super::Ctx;
 use crate::{
-    commands::{self, Binding, COMMANDS},
-    settings, ui,
+    commands::{self, Binding, COMMANDS, Region},
+    ui,
 };
 
-/// Breakpoint below which modal outer padding tightens for narrow windows.
-const COMPACT_WIDTH: f32 = 580.0;
+/// The order of the commands under one heading, by what they are about.
+const TOPICS: &[&str] = &["File", "Go", "Edit", "Format", "Table", "Blog", "View", "AI", "Agent"];
 
-/// Display order of command groups in the reference.
-const GROUP_ORDER: &[&str] = &["File", "Go", "Edit", "Format", "Table", "View", "Agent", "AI", "Blog"];
+const HEADING_HEIGHT: f32 = 28.0;
+const ROW_HEIGHT: f32 = 24.0;
+const GROUP_GAP: f32 = 14.0;
+const COLUMN_GAP: f32 = 26.0;
+/// The narrowest a column gets before there is one fewer.
+const COLUMN_MIN: f32 = 212.0;
+const MAX_COLUMNS: usize = 4;
 
-#[derive(Clone)]
-enum KeyDisplay {
-    /// A keystroke string parsed and formatted for the active platform.
-    Stroke(String),
-    /// A literal non-keystroke trigger such as `[[`.
-    Literal(&'static str),
+/// What a row shows as its keys.
+#[derive(Debug, Clone, PartialEq)]
+enum Keys {
+    /// No key runs it.
+    None,
+    /// Keycaps, and the whole shortcut in words for screen readers.
+    Caps(Vec<String>, String),
+    /// The first and the last of a run of keys (`1` to `6`).
+    Run(String, String),
 }
 
-#[derive(Clone)]
-struct ShortcutRow {
+#[derive(Debug, Clone, PartialEq)]
+struct Row {
     label: String,
-    group: &'static str,
-    scope: &'static str,
-    keys: Vec<KeyDisplay>,
-    search: String,
+    keys: Keys,
+    /// It works in the agent panel too.
+    everywhere: bool,
+    /// What a filter term may be a part of.
+    words: String,
+    /// The shortcut's keys by every name, lowercased, for the filter.
+    names: Vec<String>,
 }
 
-impl Ctx {
-    pub(super) fn open_shortcuts(&self) {
-        self.settings_open.set(false);
-        self.palette.set(None);
-        self.shortcuts_open.set(true);
-    }
-
-    pub(super) fn toggle_shortcuts(&self) {
-        if self.shortcuts_open.get_untracked() {
-            self.close_shortcuts();
-        } else {
-            self.open_shortcuts();
-        }
-    }
-
-    fn close_shortcuts(&self) {
-        self.shortcuts_open.set(false);
-        self.focus_document();
-    }
+/// The rows under one heading.
+#[derive(Debug, Clone, PartialEq)]
+struct Group {
+    heading: Heading,
+    rows: Vec<Row>,
 }
 
-fn contextual_fallback(id: &str) -> Option<&'static str> {
+#[derive(Debug, Clone, PartialEq)]
+enum Heading {
+    /// "Hold" and the keys to hold.
+    Hold(Vec<String>),
+    Words(&'static str),
+}
+
+/// The keys of commands that a key runs only in one place, whatever the
+/// keymap says.
+fn contextual_key(id: &str) -> Option<&'static str> {
     match id {
         "find::Close" | "ai::Cancel" => Some("escape"),
         "ai::Apply" => Some("enter"),
@@ -69,341 +77,425 @@ fn contextual_fallback(id: &str) -> Option<&'static str> {
     }
 }
 
-fn build_rows(bindings: &[Binding], target_os: Os, apple: bool) -> Vec<ShortcutRow> {
-    let mut rows = Vec::with_capacity(COMMANDS.len() + 6);
+/// Where the group of `held` keys goes: the ones used most come first.
+fn rank(held: Modifiers, apple: bool) -> (u8, bool, bool, bool, bool) {
+    let (primary, other) = if apple { (held.cmd, held.ctrl) } else { (held.ctrl, held.cmd) };
+    let place = match (other, primary, held.alt, held.shift) {
+        (false, true, false, false) => 0,
+        (false, true, false, true) => 1,
+        (false, false, false, true) => 2,
+        (false, true, true, false) => 3,
+        (false, false, true, false) => 4,
+        (false, false, true, true) => 5,
+        (false, true, true, true) => 6,
+        (true, ..) => 7,
+        (false, false, false, false) => 8,
+    };
+    (place, held.ctrl, held.alt, held.shift, held.cmd)
+}
 
-    let key_search_text = |keys: &[KeyDisplay]| -> String {
-        keys.iter()
-            .filter_map(|k| match k {
-                KeyDisplay::Stroke(raw) => {
-                    let formatted = commands::format_label(raw, target_os, apple).unwrap_or_default();
-                    Some(format!("{raw} {formatted}"))
-                }
-                KeyDisplay::Literal(lit) => Some((*lit).to_owned()),
-            })
-            .collect::<Vec<_>>()
-            .join(" ")
+/// Every name of `stroke`'s keys, lowercased: as they are shown and as the
+/// keymap file has them.
+fn key_names(raw: &str, tokens: &[String], apple: bool) -> Vec<String> {
+    let mut names: Vec<String> = tokens.iter().map(|t| t.to_lowercase()).collect();
+    for part in raw.to_lowercase().split('+').filter(|p| !p.is_empty()) {
+        let part = match part {
+            "mod" if apple => "cmd",
+            "mod" => "ctrl",
+            other => other,
+        };
+        if !names.iter().any(|n| n == part) {
+            names.push(part.to_owned());
+        }
+    }
+    names
+}
+
+/// All groups, in order, the commands without a key last.
+fn groups(bindings: &[Binding], target_os: Os, apple: bool) -> Vec<Group> {
+    /// The held keys, the topic's place and the row.
+    type Placed = (Modifiers, usize, Row);
+    let topic = |group: &str| TOPICS.iter().position(|t| *t == group).unwrap_or(TOPICS.len());
+    let mut placed: Vec<Placed> = Vec::with_capacity(COMMANDS.len());
+    let mut contextual = Vec::new();
+    let mut without = Vec::new();
+
+    let stroke = |label: &str, group: &str, raw: &str, everywhere: bool, whole: bool| -> Option<Placed> {
+        let stroke = Keystroke::parse_with(raw, apple).ok()?;
+        let tokens = commands::key_tokens(stroke, target_os, apple);
+        let names = key_names(raw, &tokens, apple);
+        let caps = if whole { tokens } else { tokens.last().cloned().into_iter().collect() };
+        let row = Row {
+            label: label.to_owned(),
+            keys: Keys::Caps(caps, stroke.label(target_os, apple)),
+            everywhere,
+            words: format!("{label} {group}").to_lowercase(),
+            names,
+        };
+        Some((stroke.modifiers, topic(group), row))
     };
 
-    for &group in GROUP_ORDER {
-        for spec in COMMANDS.iter().filter(|c| c.group == group) {
-            let mut keys: Vec<KeyDisplay> = commands::shortcuts(bindings, spec.id)
-                .into_iter()
-                .map(|k| KeyDisplay::Stroke(k.to_owned()))
-                .collect();
-            if keys.is_empty()
-                && let Some(fallback) = contextual_fallback(spec.id)
-            {
-                keys.push(KeyDisplay::Stroke(fallback.to_owned()));
+    placed.extend(stroke("Undo", "Edit", "mod+z", false, false));
+    placed.extend(stroke("Redo", "Edit", "mod+shift+z", false, false));
+    for spec in COMMANDS {
+        let everywhere = spec.region == Region::Global;
+        let keys = commands::shortcuts(bindings, spec.id);
+        if keys.is_empty() {
+            match contextual_key(spec.id) {
+                Some(raw) => contextual.extend(stroke(spec.label, spec.group, raw, false, true).map(|(.., row)| row)),
+                None => without.push(Row {
+                    label: spec.label.to_owned(),
+                    keys: Keys::None,
+                    everywhere: false,
+                    words: format!("{} {}", spec.label, spec.group).to_lowercase(),
+                    names: Vec::new(),
+                }),
             }
-            let scope = spec.region.label();
-            let search = format!("{} {} {} {}", spec.label, group, scope, key_search_text(&keys)).to_lowercase();
-            rows.push(ShortcutRow {
-                label: spec.label.to_owned(),
-                group,
-                scope,
-                keys,
-                search,
-            });
+        }
+        placed.extend(keys.into_iter().filter_map(|raw| stroke(spec.label, spec.group, raw, everywhere, false)));
+    }
+    placed.push((
+        Modifiers::default(),
+        topic("Blog"),
+        Row {
+            label: "Link to another post".to_owned(),
+            keys: Keys::Caps(vec!["[[".to_owned()], "[[".to_owned()),
+            everywhere: false,
+            words: "link to another post (in a blog)".to_owned(),
+            names: vec!["[[".to_owned(), "[".to_owned()],
+        },
+    ));
+    for (label, group, raw) in [("Complete tag or category", "Blog", "tab"), ("Restart ended agent", "Agent", "enter")] {
+        contextual.extend(stroke(label, group, raw, false, true).map(|(.., row)| row));
+    }
+
+    // Those that work everywhere go last in each group; the sort is stable,
+    // so within a topic the commands keep their own order.
+    placed.sort_by_key(|(held, topic, row)| (rank(*held, apple), row.everywhere, *topic));
+    let mut groups: Vec<(Modifiers, Group)> = Vec::new();
+    for (held, _, row) in placed {
+        match groups.last_mut() {
+            Some((of, group)) if *of == held => group.rows.push(row),
+            _ => {
+                let keys = held_tokens(held, target_os, apple);
+                let heading = if keys.is_empty() { Heading::Words("On their own") } else { Heading::Hold(keys) };
+                groups.push((held, Group { heading, rows: vec![row] }));
+            }
         }
     }
-
-    let extras: &[(&str, &str, KeyDisplay)] = &[
-        ("Undo", "Document", KeyDisplay::Stroke("mod+z".to_owned())),
-        ("Redo", "Document", KeyDisplay::Stroke("mod+shift+z".to_owned())),
-        ("Link to another post (in a blog)", "Document", KeyDisplay::Literal("[[")),
-        ("Complete tag or category", "Front matter", KeyDisplay::Stroke("tab".to_owned())),
-        ("Restart ended agent", "Agent panel", KeyDisplay::Stroke("enter".to_owned())),
-    ];
-    for (label, scope, key) in extras {
-        let keys = vec![key.clone()];
-        let group = "Editor & Contextual";
-        let search = format!("{label} {group} {scope} {}", key_search_text(&keys)).to_lowercase();
-        rows.push(ShortcutRow {
-            label: (*label).to_owned(),
-            group,
-            scope,
-            keys,
-            search,
-        });
+    let mut groups: Vec<Group> = groups.into_iter().map(|(_, g)| g).collect();
+    for group in &mut groups {
+        merge_headings(&mut group.rows);
     }
-
-    rows
+    groups.push(Group { heading: Heading::Words("In certain places"), rows: contextual });
+    groups.push(Group { heading: Heading::Words("No shortcut"), rows: without });
+    groups.retain(|g| !g.rows.is_empty());
+    groups
 }
 
-fn render_keys(keys: &[KeyDisplay]) -> AnyElement {
-    if keys.is_empty() {
-        return text("Palette only")
-            .text_xs()
-            .flex_shrink_0()
-            .text_color(move || theme().muted_foreground)
-            .into_element();
-    }
-    let mut row = view().flex_row().items_center().gap_2().flex_shrink_0();
-    for (i, key) in keys.iter().enumerate() {
-        if i > 0 {
-            row = row.child(text("or").text_xs().text_color(move || theme().muted_foreground));
+/// The names of `held` alone: those of a shortcut with them, less its key.
+fn held_tokens(held: Modifiers, target_os: Os, apple: bool) -> Vec<String> {
+    let Ok(mut stroke) = Keystroke::parse_with("a", apple) else { return Vec::new() };
+    stroke.modifiers = held;
+    let mut tokens = commands::key_tokens(stroke, target_os, apple);
+    tokens.pop();
+    tokens
+}
+
+/// Puts Heading 1 to 6 in one row when their keys are 1 to 6.
+fn merge_headings(rows: &mut Vec<Row>) {
+    let is = |row: &Row, n: usize| {
+        row.label == format!("Heading {n}") && matches!(&row.keys, Keys::Caps(caps, _) if *caps == [n.to_string()])
+    };
+    let Some(at) = rows.windows(6).position(|w| w.iter().enumerate().all(|(i, row)| is(row, i + 1))) else { return };
+    let six: Vec<Row> = rows.drain(at..at + 6).collect();
+    let mut names = Vec::new();
+    for name in six.iter().flat_map(|r| &r.names) {
+        if !names.contains(name) {
+            names.push(name.clone());
         }
-        match key {
-            KeyDisplay::Stroke(raw) => {
-                if let Some(badges) = ui::shortcut_keys(raw) {
-                    row = row.child(badges);
+    }
+    let one = Row {
+        label: "Heading 1 to 6".to_owned(),
+        keys: Keys::Run("1".to_owned(), "6".to_owned()),
+        everywhere: six[0].everywhere,
+        words: six.iter().map(|r| r.words.as_str()).collect::<Vec<_>>().join(" "),
+        names,
+    };
+    rows.insert(at, one);
+}
+
+impl Row {
+    /// Whether every term of `query` is in the command or its keys. A term
+    /// with a `+` is a shortcut (`ctrl+b`): all of its keys have to be there.
+    fn matches(&self, query: &str) -> bool {
+        query.to_lowercase().split_whitespace().all(|term| {
+            let keys: Vec<&str> = term.split('+').filter(|k| !k.is_empty()).collect();
+            if term.contains('+') && !keys.is_empty() {
+                return keys.iter().all(|k| self.names.iter().any(|n| n == k));
+            }
+            self.words.contains(term) || self.names.iter().any(|n| if term.chars().count() == 1 { n == term } else { n.starts_with(term) })
+        })
+    }
+}
+
+/// The groups `query` leaves; without one, those with keys.
+fn narrowed(groups: &[Group], query: &str) -> Vec<Group> {
+    let all = query.trim().is_empty();
+    groups
+        .iter()
+        .filter_map(|group| {
+            let rows: Vec<Row> =
+                group.rows.iter().filter(|r| if all { r.keys != Keys::None } else { r.matches(query) }).cloned().collect();
+            (!rows.is_empty()).then(|| Group { heading: group.heading.clone(), rows })
+        })
+        .collect()
+}
+
+fn height(groups: &[Group]) -> f32 {
+    let rows: usize = groups.iter().map(|g| g.rows.len()).sum();
+    rows as f32 * ROW_HEIGHT + groups.len() as f32 * HEADING_HEIGHT + groups.len().saturating_sub(1) as f32 * GROUP_GAP
+}
+
+/// Splits `groups`, in their order, into at most `count` columns whose
+/// tallest is as short as it can be.
+fn columns(groups: &[Group], count: usize) -> Vec<&[Group]> {
+    /// The tallest column and where each one after the first starts.
+    fn best(groups: &[Group], count: usize) -> (f32, Vec<usize>) {
+        let mut found = (height(groups), Vec::new());
+        if count > 1 {
+            for at in 1..groups.len() {
+                let first = height(&groups[..at]);
+                if first >= found.0 {
+                    break;
+                }
+                let (rest, starts) = best(&groups[at..], count - 1);
+                if first.max(rest) < found.0 {
+                    found = (first.max(rest), std::iter::once(at).chain(starts.iter().map(|s| s + at)).collect());
                 }
             }
-            KeyDisplay::Literal(lit) => {
-                row = row.child(ui::literal_keys(&[lit]));
-            }
         }
+        found
     }
-    row.into_element()
+    let (_, starts) = best(groups, count);
+    let mut out = Vec::new();
+    let mut from = 0;
+    for to in starts.into_iter().chain([groups.len()]) {
+        if to > from {
+            out.push(&groups[from..to]);
+        }
+        from = to;
+    }
+    out
 }
 
-fn render_row(entry: &ShortcutRow) -> View {
-    view()
-        .flex_row()
-        .items_center()
-        .gap_3()
-        .px_3()
-        .py_2()
-        .child(
+fn column_count(width: f32) -> usize {
+    (((width + COLUMN_GAP) / (COLUMN_MIN + COLUMN_GAP)) as usize).clamp(1, MAX_COLUMNS)
+}
+
+fn note(content: &'static str) -> Text {
+    text(content).text_size(Points(12.0)).line_height(px(18.0)).text_color(move || theme().muted_foreground)
+}
+
+/// The mark of a command that works in the agent panel too.
+fn mark() -> View {
+    view().w(px(4.0)).h(px(4.0)).flex_shrink_0().rounded(px(2.0)).bg(move || theme().muted_foreground)
+}
+
+fn heading_view(heading: &Heading, apple: bool) -> View {
+    let row = view().flex_row().items_center().h(px(HEADING_HEIGHT)).gap(px(6.0));
+    match heading {
+        Heading::Hold(keys) => row.child(note("Hold")).child(ui::kbd_row(keys, apple, None)),
+        Heading::Words(words) => row.child(note(words)),
+    }
+}
+
+fn row_view(row: &Row, apple: bool) -> View {
+    let mut name = view().flex_1().min_w(px(0.0)).flex_row().items_center().gap(px(5.0)).child(
+        text(row.label.clone()).flex_shrink(1.0).min_w(px(0.0)).text_size(Points(13.0)).line_height(px(20.0)),
+    );
+    if row.everywhere {
+        name = name.child(mark());
+    }
+    let line = view().flex_row().items_center().min_h(px(ROW_HEIGHT)).py(px(2.0)).gap(px(8.0)).child(name);
+    match &row.keys {
+        Keys::None => line,
+        Keys::Caps(caps, spoken) => line.child(ui::kbd_row(caps, apple, Some(spoken.clone()))),
+        Keys::Run(first, last) => line.child(
             view()
-                .flex_1()
-                .min_w(px(0.0))
                 .flex_row()
                 .items_center()
-                .gap_2()
-                .child(text(entry.label.clone()).text_xs().font_weight(FontWeight::MEDIUM).truncate())
-                .child(
-                    text(entry.scope)
-                        .text_xs()
-                        .flex_shrink_0()
-                        .text_color(move || theme().muted_foreground)
-                        .opacity(0.75),
-                ),
-        )
-        .child(render_keys(&entry.keys))
+                .flex_shrink_0()
+                .gap(px(4.0))
+                .child(ui::kbd(first.clone()))
+                .child(note("to").text_size(Points(11.0)))
+                .child(ui::kbd(last.clone())),
+        ),
+    }
 }
 
-/// The searchable Keyboard Shortcuts modal, built each time it opens.
-pub(super) fn shortcuts_dialog(ctx: &Ctx) -> impl Fn() -> AnyElement + 'static {
-    let ctx = ctx.clone();
-    move || {
-        let rows = std::rc::Rc::new(build_rows(&ctx.bindings, os(), apple_keys()));
-        let bound_total = rows.iter().filter(|r| !r.keys.is_empty()).count();
-        let query = signal(String::new());
-        let compact_viewport = computed(move || window().width.0 < COMPACT_WIDTH);
-        let show_hints = ctx.shortcut_hints;
-
-        let filtered = {
-            let rows = rows.clone();
-            computed(move || {
-                let q = query.get();
-                let terms: Vec<String> = q.split_whitespace().map(str::to_lowercase).collect();
-                rows.iter()
-                    .enumerate()
-                    .filter(|(_, row)| terms.iter().all(|t| row.search.contains(t)))
-                    .map(|(i, _)| i)
-                    .collect::<Vec<_>>()
-            })
-        };
-
-        let summary = move || {
-            let q = query.get();
-            if q.trim().is_empty() {
-                format!("{bound_total} shortcuts")
-            } else {
-                match filtered.with(Vec::len) {
-                    0 => "No matches".to_owned(),
-                    1 => "1 match".to_owned(),
-                    n => format!("{n} matches"),
-                }
-            }
-        };
-
-        let body_content = {
-            let rows = rows.clone();
-            dynamic(move || {
-                let indices = filtered.get();
-                if indices.is_empty() {
-                    return view()
-                        .py_8()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            text("No shortcuts match that filter")
-                                .text_xs()
-                                .text_color(move || theme().muted_foreground),
-                        )
-                        .into_element();
-                }
-
-                let mut container = view().gap_4();
-                let mut current_group: Option<&'static str> = None;
-                let mut current_card: Option<View> = None;
-
-                let flush = |container: View, group: Option<&'static str>, card: Option<View>| -> View {
-                    match (group, card) {
-                        (Some(heading), Some(card)) => container.child(
-                            view()
-                                .gap_2()
-                                .child(
-                                    text(heading)
-                                        .text_xs()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(move || theme().muted_foreground),
-                                )
-                                .child(card),
-                        ),
-                        _ => container,
-                    }
-                };
-
-                for idx in indices {
-                    let row = &rows[idx];
-                    if current_group != Some(row.group) {
-                        container = flush(container, current_group, current_card.take());
-                        current_group = Some(row.group);
-                        current_card = Some(ui::card().child(render_row(row)));
-                    } else if let Some(card) = current_card.take() {
-                        current_card = Some(card.child(ui::hairline()).child(render_row(row)));
-                    }
-                }
-                container = flush(container, current_group, current_card.take());
-                container.into_element()
-            })
-        };
-
-        let (cancel, close_btn, close_key, edit_keymap) = (ctx.clone(), ctx.clone(), ctx.clone(), ctx.clone());
-        // Bind Escape while the modal is open (even with the filter input
-        // focused): first press clears an active filter, second closes.
-        on_key_with(
-            "escape",
-            KeyOptions {
+/// The filter, under the page's title.
+pub(super) fn strip(ctx: &Ctx) -> AnyElement {
+    let query = ctx.shortcut_filter;
+    let focused = signal(false);
+    let scrolls = ctx.clone();
+    // The list scrolls under the filter, which keeps the focus.
+    let keys = move || {
+        for (key, by) in [("down", Err(40.0)), ("up", Err(-40.0)), ("pagedown", Ok(0.875)), ("pageup", Ok(-0.875))] {
+            let ctx = scrolls.clone();
+            let options = KeyOptions {
                 scope: KeyScope::App,
                 when: When::Always,
                 over_focused: OverFocused::Always,
                 ..KeyOptions::default()
-            },
-            move |_| {
-                if !query.get_untracked().is_empty() {
-                    query.set(String::new());
-                } else {
-                    close_key.close_shortcuts();
+            };
+            on_key_with(key, options, move |_| {
+                let (at, shown) = ctx.page_scroll.get();
+                let by: f32 = match by {
+                    Ok(pages) => pages * shown,
+                    Err(points) => points,
+                };
+                ctx.page_scroll_ref.scroll_to(Point { x: Points(0.0), y: Points((at + by).max(0.0)) }, false);
+            });
+        }
+        view()
+    };
+    let palette = ctx.palette;
+    view()
+        .flex_1()
+        .min_w(px(0.0))
+        .child(
+            input()
+                .value(move || query.get())
+                .placeholder("Filter by command or key…")
+                .label("Filter shortcuts")
+                .test_id("shortcuts:filter")
+                .element_ref(&ctx.shortcut_filter_ref)
+                .w_full()
+                .h(px(24.0))
+                .px_0()
+                .text_size(Points(13.0))
+                .border_color(ui::clear_color())
+                .bg(ui::clear_color())
+                .on_focus(move || focused.set(true))
+                .on_blur(move || focused.set(false))
+                .on_change(move |v: &str| query.set(v.to_owned())),
+        )
+        .child(when(move || focused.get() && palette.with(Option::is_none), keys))
+        .into_element()
+}
+
+/// The Shortcuts page under its title; `width` is its text's width.
+pub(super) fn shortcuts_page(ctx: &Ctx, width: Signal<f32>) -> AnyElement {
+    let apple = apple_keys();
+    let all = groups(&ctx.bindings, os(), apple);
+    let query = ctx.shortcut_filter;
+    let shown = computed(move || narrowed(&all, &query.get()));
+    let count = computed(move || column_count(width.get()));
+    view()
+        .pt(px(14.0))
+        .pb(px(40.0))
+        .test_id("shortcuts")
+        .child(dynamic(move || {
+            let groups = shown.get();
+            if groups.is_empty() {
+                return view().py(px(32.0)).items_center().child(note("No shortcuts match that filter"));
+            }
+            let marked = groups.iter().any(|g| g.rows.iter().any(|r| r.everywhere));
+            let count = count.get();
+            let filled = columns(&groups, count);
+            let empty = count - filled.len();
+            let mut page = view().flex_row().gap_x(px(COLUMN_GAP));
+            for (i, groups) in filled.into_iter().enumerate() {
+                let mut column = view().flex_1().min_w(px(0.0));
+                for (j, group) in groups.iter().enumerate() {
+                    let heading = heading_view(&group.heading, apple);
+                    column = column.child(if j == 0 { heading } else { heading.mt(px(GROUP_GAP)) });
+                    for row in &group.rows {
+                        column = column.child(row_view(row, apple));
+                    }
                 }
-            },
-        );
-        let filter_input = input()
-            .value(move || query.get())
-            .placeholder("Filter by command, group, or key…")
-            .auto_focus(true)
-            .test_id("shortcuts:filter")
-            .flex_1()
-            .min_w(px(0.0))
-            .h(px(28.0))
-            .px_2()
-            .text_sm()
-            .rounded(move || theme().radius)
-            .border_1()
-            .border_color(move || theme().border)
-            .bg(move || theme().background)
-            .on_change(move |v: &str| query.set(v.to_owned()));
+                if i == 0 && marked {
+                    column = column.child(
+                        view().flex_row().items_center().gap(px(6.0)).mt(px(18.0)).child(mark()).child(note("Also in the agent panel")),
+                    );
+                }
+                page = page.child(column);
+            }
+            // A short result keeps the columns' width.
+            for _ in 0..empty {
+                page = page.child(view().flex_1());
+            }
+            page
+        }))
+        .into_element()
+}
 
-        let esc_hint = when(show_hints, move || {
-            ui::shortcut_keys("escape")
-                .map(|k| ui::key_hint(k, "closes").into_element())
-                .unwrap_or_else(|| view().into_element())
-        });
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-        dialog()
-            .animation(ModalAnimation::Fade)
-            .on_cancel(move || cancel.close_shortcuts())
-            .child(
-                view()
-                    .flex_1()
-                    .items_center()
-                    .justify_center()
-                    .p(move || px(if compact_viewport.get() { 12.0 } else { 24.0 }))
-                    .child(
-                        view()
-                            .w_full()
-                            .max_w(px(640.0))
-                            .h(px(480.0))
-                            .max_h(relative(1.0))
-                            .rounded(move || theme().radius)
-                            .border_1()
-                            .border_color(move || theme().border)
-                            .bg(move || theme().popover)
-                            .overflow_hidden()
-                            .test_id("shortcuts")
-                            .child(
-                                view()
-                                    .flex_row()
-                                    .flex_shrink_0()
-                                    .items_center()
-                                    .gap_3()
-                                    .px_5()
-                                    .h(px(46.0))
-                                    .border_b_1()
-                                    .border_color(move || theme().border)
-                                    .child(text("Keyboard Shortcuts").text_sm().font_weight(FontWeight::SEMIBOLD).flex_1())
-                                    .child(esc_hint)
-                                    .child(
-                                        ui::quiet_button("×", "shortcuts:close", "Close keyboard shortcuts", || false, move || {
-                                            close_btn.close_shortcuts()
-                                        })
-                                        .tooltip(ui::shortcut_tooltip("Close", Some("escape".into()), show_hints)),
-                                    ),
-                            )
-                            .child(
-                                view()
-                                    .flex_row()
-                                    .flex_shrink_0()
-                                    .items_center()
-                                    .gap_3()
-                                    .px_4()
-                                    .py_2()
-                                    .border_b_1()
-                                    .border_color(move || theme().border)
-                                    .child(filter_input)
-                                    .child(
-                                        text(summary)
-                                            .test_id("shortcuts:count")
-                                            .text_xs()
-                                            .flex_shrink_0()
-                                            .text_color(move || theme().muted_foreground),
-                                    ),
-                            )
-                            .child(
-                                scroll()
-                                    .flex_1()
-                                    .min_h(px(0.0))
-                                    .test_id("shortcuts:body")
-                                    .child(view().px_4().py_3().child(body_content)),
-                            )
-                            .child(
-                                view()
-                                    .flex_row()
-                                    .flex_shrink_0()
-                                    .items_center()
-                                    .gap_2()
-                                    .px_4()
-                                    .py_2()
-                                    .bg(move || theme().muted)
-                                    .border_t_1()
-                                    .border_color(move || theme().border)
-                                    .child(ui::inline_link("keymap.json", "shortcuts:edit-keymap", move || {
-                                        edit_keymap.edit_config_file(settings::KEYMAP_FILE, "[]\n")
-                                    }))
-                                    .child(
-                                        text("Custom bindings apply on next start")
-                                            .text_xs()
-                                            .flex_1()
-                                            .truncate()
-                                            .text_color(move || theme().muted_foreground),
-                                    ),
-                            ),
-                    ),
-            )
-            .into_element()
+    fn defaults(apple: bool) -> Vec<Group> {
+        let (bindings, _) = commands::keymap(None, apple);
+        groups(&bindings, if apple { Os::MacOs } else { Os::Linux }, apple)
+    }
+
+    fn hold(keys: &[&str]) -> Heading {
+        Heading::Hold(keys.iter().map(|k| (*k).to_owned()).collect())
+    }
+
+    #[test]
+    fn every_command_is_listed_under_the_keys_it_is_held_with() {
+        let groups = defaults(false);
+        assert_eq!(groups[0].heading, hold(&["Ctrl"]));
+        assert_eq!(groups[1].heading, hold(&["Ctrl", "Shift"]));
+        let listed: String = groups.iter().flat_map(|g| &g.rows).map(|r| r.words.as_str()).collect::<Vec<_>>().join("\n");
+        for spec in COMMANDS {
+            assert!(listed.contains(&spec.label.to_lowercase()), "{} is missing", spec.label);
+        }
+        let bold = groups[0].rows.iter().find(|r| r.label == "Bold").expect("Bold is held with Ctrl");
+        assert_eq!(bold.keys, Keys::Caps(vec!["B".into()], "Ctrl+B".into()));
+    }
+
+    #[test]
+    fn macos_groups_by_its_own_symbols() {
+        let groups = defaults(true);
+        assert_eq!(groups[0].heading, hold(&["⌘"]));
+        assert!(groups.iter().all(|g| g.heading != hold(&["Ctrl"])));
+    }
+
+    #[test]
+    fn six_headings_take_one_row_only_while_their_keys_are_a_run() {
+        let count = |groups: &[Group]| groups.iter().flat_map(|g| &g.rows).filter(|r| r.label.starts_with("Heading ")).count();
+        assert_eq!(count(&defaults(false)), 1);
+        let keymap = r#"[{ "key": "mod+3", "command": "-edit::Heading3" }, { "key": "mod+alt+9", "command": "edit::Heading3" }]"#;
+        let (bindings, _) = commands::keymap(Some(keymap), false);
+        assert_eq!(count(&groups(&bindings, Os::Linux, false)), 6);
+    }
+
+    #[test]
+    fn the_filter_finds_commands_keys_and_whole_shortcuts() {
+        let groups = defaults(false);
+        let labels = |query: &str| -> Vec<String> { narrowed(&groups, query).into_iter().flat_map(|g| g.rows).map(|r| r.label).collect() };
+        assert_eq!(labels("ctrl+b"), ["Bold"]);
+        assert_eq!(labels("heading 3"), ["Heading 1 to 6"]);
+        assert!(labels("esc").contains(&"Close the Find Bar".to_owned()));
+        assert!(labels("export").iter().any(|l| l.contains("Export")), "a command without a key is found");
+        assert!(labels("zzz").is_empty());
+        assert!(narrowed(&groups, "  ").iter().all(|g| g.heading != Heading::Words("No shortcut")));
+    }
+
+    #[test]
+    fn columns_keep_the_order_and_balance() {
+        let groups = narrowed(&defaults(false), "");
+        for count in 1..=4 {
+            let split = columns(&groups, count);
+            assert!(split.len() <= count);
+            assert_eq!(split.concat(), groups);
+        }
+        let three = columns(&groups, 3);
+        assert_eq!(three.len(), 3);
+        assert_eq!(three[1][0].heading, hold(&["Ctrl", "Shift"]));
+        assert_eq!((column_count(696.0), column_count(536.0), column_count(416.0)), (3, 2, 1));
     }
 }
