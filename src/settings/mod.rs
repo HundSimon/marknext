@@ -35,6 +35,44 @@ pub fn load_settings(dir: Option<&Path>) -> (Option<Value>, Option<String>) {
 /// file stays. A missing file is made. A file that is not a JSON object
 /// is left alone and the error says why.
 pub fn write_setting(file: &Path, key: &[&str], value: Option<Value>) -> Result<(), String> {
+    change(file, |root| set_in(root, key, value).map_err(|at| format!("\"{at}\" is not an object")))
+}
+
+/// Sets `key` of the entry called `name` in the settings file's `agents`
+/// list, or takes it out, as [`write_setting`] does for the rest. An entry is
+/// made when there is none, and goes when only its name is left.
+pub fn write_agent(file: &Path, name: &str, key: &str, value: Option<Value>) -> Result<(), String> {
+    let named = |entry: &Value| entry.get("name").and_then(Value::as_str) == Some(name);
+    change(file, |root| {
+        if value.is_none() && !root.contains_key("agents") {
+            return Ok(());
+        }
+        let list = root.entry("agents").or_insert_with(|| Value::Array(Vec::new()));
+        let Value::Array(list) = list else { return Err("\"agents\" is not a list".to_owned()) };
+        for entry in list.iter_mut().filter(|e| named(e)) {
+            if let Value::Object(entry) = entry {
+                entry.remove(key);
+            }
+        }
+        if let Some(value) = value {
+            match list.iter_mut().rev().find(|e| named(e)) {
+                Some(Value::Object(entry)) => {
+                    entry.insert(key.to_owned(), value);
+                }
+                _ => list.push(serde_json::json!({ "name": name, key: value })),
+            }
+        }
+        list.retain(|e| !(named(e) && e.as_object().is_some_and(|e| e.len() == 1)));
+        if list.is_empty() {
+            root.remove("agents");
+        }
+        Ok(())
+    })
+}
+
+/// Reads the settings file, changes its object and writes it back; an error
+/// of `change` leaves it as it was.
+fn change(file: &Path, change: impl FnOnce(&mut Map<String, Value>) -> Result<(), String>) -> Result<(), String> {
     let name = file.file_name().map_or_else(|| file.display().to_string(), |n| n.to_string_lossy().into_owned());
     let mut root = match std::fs::read_to_string(file) {
         Ok(text) if text.trim().is_empty() => Map::new(),
@@ -46,7 +84,7 @@ pub fn write_setting(file: &Path, key: &[&str], value: Option<Value>) -> Result<
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Map::new(),
         Err(e) => return Err(format!("{}: {e}", file.display())),
     };
-    set_in(&mut root, key, value).map_err(|at| format!("{name}: \"{at}\" is not an object, so it was left as it is"))?;
+    change(&mut root).map_err(|why| format!("{name}: {why}, so it was left as it is"))?;
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
@@ -319,6 +357,31 @@ mod tests {
     }
 
     #[test]
+    fn an_agents_choice_is_written_beside_the_rest_of_its_entry() {
+        let dir = std::env::temp_dir().join(format!("marknext-write-agent-{}", std::process::id()));
+        let file = dir.join("settings.json");
+        let read = || serde_json::from_str::<Value>(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        write_agent(&file, "pi", "model", Some("gpt-6".into())).unwrap();
+        write_agent(&file, "pi", "effort", Some("high".into())).unwrap();
+        assert_eq!(read(), serde_json::json!({ "agents": [ { "name": "pi", "model": "gpt-6", "effort": "high" } ] }));
+        write_agent(&file, "pi", "model", None).unwrap();
+        write_agent(&file, "pi", "effort", None).unwrap();
+        assert_eq!(read(), serde_json::json!({}), "nothing is left behind");
+
+        let mine = serde_json::json!({ "name": "Codex", "command": ["codex", "--full-auto"] });
+        std::fs::write(&file, serde_json::json!({ "agents": [mine] }).to_string()).unwrap();
+        write_agent(&file, "Codex", "effort", Some("low".into())).unwrap();
+        assert_eq!(read()["agents"][0], serde_json::json!({ "name": "Codex", "command": ["codex", "--full-auto"], "effort": "low" }));
+        write_agent(&file, "Codex", "effort", None).unwrap();
+        assert_eq!(read()["agents"], serde_json::json!([mine]));
+
+        std::fs::write(&file, r#"{ "agents": "codex" }"#).unwrap();
+        assert!(write_agent(&file, "Codex", "effort", Some("low".into())).unwrap_err().contains("not a list"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), r#"{ "agents": "codex" }"#);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_broken_settings_file_is_not_overwritten() {
         let dir = std::env::temp_dir().join(format!("marknext-broken-setting-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -349,7 +412,7 @@ mod tests {
         let on = serde_json::json!({ "shortcut_hints": true });
         assert_eq!(shortcut_hints(Some(&on)), (true, None));
         let bad = serde_json::json!({ "shortcut_hints": "no" });
-        assert_eq!(shortcut_hints(Some(&bad)).0, true);
+        assert!(shortcut_hints(Some(&bad)).0);
         assert!(shortcut_hints(Some(&bad)).1.is_some());
     }
 

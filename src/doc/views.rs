@@ -215,8 +215,7 @@ impl NodeView for RawView {
                 _ => false,
             })
         };
-        let mut options = MarkdownOptions::default();
-        options.math = true;
+        let options = MarkdownOptions { math: true, ..Default::default() };
         // A press on the formula puts the caret in its source.
         let (session, get_pos) = (cx.session.clone(), cx.get_pos());
         let edit = move |_: &PressEvent| {

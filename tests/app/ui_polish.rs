@@ -109,9 +109,9 @@ fn command_palette_and_shortcuts_page_reflect_custom_keymap() {
     app.settle();
     assert!(shows(&app, "Save As…"), "{:?}", app.screen().texts());
     let texts = app.screen().texts();
-    assert!(texts.iter().any(|t| *t == "Ctrl"), "{texts:?}");
-    assert!(texts.iter().any(|t| *t == "Alt"), "{texts:?}");
-    assert!(texts.iter().any(|t| *t == "S"), "{texts:?}");
+    assert!(texts.contains(&"Ctrl"), "{texts:?}");
+    assert!(texts.contains(&"Alt"), "{texts:?}");
+    assert!(texts.contains(&"S"), "{texts:?}");
     app.press_key("escape").unwrap();
     app.press_key("escape").unwrap();
     app.wait_for_gone("Show All Commands", Duration::from_secs(2)).unwrap();

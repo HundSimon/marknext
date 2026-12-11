@@ -32,11 +32,18 @@ jobs:
           sudo apt-get install -y --no-install-recommends libgtk-4-dev
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - uses: Swatinem/rust-cache@v2
 
       - name: Build
         run: cargo build --locked --all-targets
+
+      # Once is enough: nearly all of the code is shared by the platforms.
+      - name: Clippy
+        if: runner.os == 'Linux'
+        run: cargo clippy --locked --all-targets -- -D warnings
 
       - name: Test
         run: cargo test --locked

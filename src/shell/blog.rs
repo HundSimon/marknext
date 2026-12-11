@@ -306,16 +306,10 @@ impl Ctx {
                 self.refresh();
                 return;
             }
-            let moved = target.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::rename(&path, &target));
-            if let Err(e) = moved {
-                self.say(format!("Not moved to {}: {e}", target.display()));
+            if let Err(e) = site.move_post(&path, &target) {
+                self.say(format!("Not moved: {e}"));
                 self.refresh();
                 return;
-            }
-            // Hexo's asset folder goes with its post.
-            let (assets, moved_assets) = (path.with_extension(""), target.with_extension(""));
-            if site.asset_folders && assets.is_dir() && !moved_assets.exists() {
-                let _ = std::fs::rename(&assets, &moved_assets);
             }
             self.open_path(target.clone());
             self.index_files();
@@ -333,7 +327,7 @@ impl Ctx {
             .iter()
             .map(|part| part.replace("{title}", &title).replace("{file}", &shown).replace("{path}", &published.display().to_string()))
             .collect();
-        let profile = Profile { name: "Publish".into(), command, reference: String::new() };
+        let profile = Profile { name: "Publish".into(), command, reference: String::new(), choice: Default::default() };
         self.panel.open_in(&profile, &site.root);
         self.panel_shown.set(true);
         self.say(format!("Published {title}; running the publish command in the agent panel"));
@@ -563,6 +557,9 @@ enum PendingFocus {
     Tags,
 }
 
+/// A status dot's color, read from the theme as it paints.
+type DotColor = fn() -> AdaptiveColor;
+
 /// A calm pill button with a 6px status dot (used for Draft/Published and
 /// custom boolean front matter keys).
 fn status_pill(
@@ -570,7 +567,7 @@ fn status_pill(
     a11y: impl Into<SharedString>,
     active: impl Fn() -> bool + Clone + 'static,
     labels: (&'static str, &'static str),
-    dots: (fn() -> AdaptiveColor, fn() -> AdaptiveColor),
+    dots: (DotColor, DotColor),
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
     let (active_label, inactive_label) = labels;

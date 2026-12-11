@@ -286,6 +286,37 @@ fn publishing_a_jekyll_draft_moves_it_into_the_posts() {
     assert!(shows(&site.app, &moved.file_name().unwrap().to_string_lossy()), "{:?}", site.texts());
 }
 
+const HEXO_DRAFT: [(&str, &str); 4] = [
+    ("_config.yml", "title: Blog\npost_asset_folder: true\n"),
+    ("scaffolds/post.md", "---\ntitle: {{ title }}\n---\n"),
+    ("source/_drafts/idea.md", "---\ntitle: An idea\n---\n\nThinking.\n"),
+    ("source/_drafts/idea/a.png", "draft image"),
+];
+
+#[test]
+fn publishing_a_hexo_draft_takes_its_images_along() {
+    let mut site = Site::new("blog-publish-hexo", &HEXO_DRAFT, "source/_drafts/idea.md");
+    site.command("Publish Post");
+    assert!(site.until(|a| a.screen().texts().iter().any(|t| t.starts_with("Published An idea"))), "{:?}", site.texts());
+    assert!(site.root.join("source/_posts/idea.md").is_file());
+    assert_eq!(site.read("source/_posts/idea/a.png"), "draft image");
+    assert!(!site.root.join("source/_drafts/idea").exists());
+}
+
+/// A post whose images cannot go with it stays a draft, and says so.
+#[test]
+fn a_hexo_draft_whose_images_cannot_move_is_not_published() {
+    let files = [&HEXO_DRAFT[..], &[("source/_posts/idea/a.png", "another image")]].concat();
+    let mut site = Site::new("blog-publish-blocked", &files, "source/_drafts/idea.md");
+    site.command("Publish Post");
+    assert!(site.until(|a| a.screen().texts().iter().any(|t| t.starts_with("Not moved: the image folder"))), "{:?}", site.texts());
+    assert!(!site.texts().iter().any(|t| t.starts_with("Published An idea")), "{:?}", site.texts());
+    assert!(site.root.join("source/_drafts/idea.md").is_file());
+    assert!(!site.root.join("source/_posts/idea.md").exists());
+    assert_eq!(site.read("source/_drafts/idea/a.png"), "draft image");
+    assert_eq!(site.read("source/_posts/idea/a.png"), "another image");
+}
+
 /// Commands that show a dialog work from the palette too, which closes as
 /// they start.
 #[test]

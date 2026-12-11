@@ -10,6 +10,7 @@ use std::{
     time::Duration,
 };
 
+mod agents;
 mod ask;
 mod blog;
 mod page;
@@ -36,6 +37,7 @@ use page::Page;
 use crate::{
     agent::{
         actions,
+        cli::Choice,
         panel::Panel,
         profiles,
     },
@@ -245,6 +247,10 @@ struct Ctx {
     appearance: Signal<Appearance>,
     /// The runner AI actions use, by name; `None` is the first installed.
     ai_runner: Signal<Option<String>>,
+    /// The model and effort for AI actions, over the agent's own.
+    ai_choice: Signal<Choice>,
+    /// The models each agent's program has, by the program, once asked for.
+    agent_models: Signal<Vec<(String, Vec<String>)>>,
     /// Cached names of agent profiles currently available on PATH.
     agent_available: Signal<Vec<String>>,
     /// Cached `(name, installed)` status of configured AI runners.
@@ -1137,10 +1143,11 @@ impl Ctx {
             if ctx.document.path().is_none() {
                 // Untitled text goes to the draft until it gets a file.
                 ctx.draft.save(&ctx.document.markdown());
-            } else if ctx.document.is_dirty() && !ctx.conflict.get_untracked() {
-                if let Err(e) = ctx.document.save() {
-                    ctx.say(e);
-                }
+            } else if ctx.document.is_dirty()
+                && !ctx.conflict.get_untracked()
+                && let Err(e) = ctx.document.save()
+            {
+                ctx.say(e);
             }
             ctx.refresh();
         });
@@ -1561,6 +1568,8 @@ pub fn shell() -> impl IntoElement {
         shortcut_hints: signal(shortcut_hints),
         appearance: signal(appearance),
         ai_runner: signal(ai_config.chosen.clone()),
+        ai_choice: signal(ai_config.choice.clone()),
+        agent_models: signal(Vec::new()),
         agent_available: signal(initial_agents),
         runner_available: signal(initial_runners),
         site: signal(None),
@@ -1770,7 +1779,6 @@ pub fn shell() -> impl IntoElement {
             let mode = ctx.palette.get_untracked().unwrap_or(PaletteMode::Commands);
             let command_items = {
                 let bindings = bindings.clone();
-                let agent_items = agent_items.clone();
                 let actions = ctx.ai.config.borrow().actions.clone();
                 move || {
                     COMMANDS
@@ -1793,10 +1801,7 @@ pub fn shell() -> impl IntoElement {
                         .collect::<Vec<_>>()
                 }
             };
-            let agents_only = {
-                let agent_items = agent_items.clone();
-                move || agent_items("", "Start in a new tab")
-            };
+            let agents_only = move || agent_items("", "Start in a new tab");
             let shortcodes_items = if mode == PaletteMode::Shortcodes { ctx.blog_items(mode) } else { Vec::new() };
             let placeholder = match mode {
                 PaletteMode::Commands => "Type a command",

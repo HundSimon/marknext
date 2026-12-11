@@ -41,7 +41,8 @@ Built for editing the same file alongside coding agents or external tools:
 ### Built-In CLI Agent Panel
 - **Native multi-tab PTY (`` Ctrl+` ``)** — Runs any CLI agent or shell in a resizable panel beside your document using a lightweight native PTY layer (POSIX PTY on Unix, ConPTY on Windows). The tab strip stays hidden until a second program opens, and terminal text size adjusts with `Ctrl+Alt+=` / `Ctrl+Alt+-` / `Ctrl+Alt+0`.
 - **Tuned for modern agent TUIs** — Wraps the terminal emulator to handle synchronized output (mode 2026) for flicker-free redraws, OSC 10/11/12 theme color queries, DECRQM mode reports, XTVERSION, and bracketed paste tracking (mode 2004).
-- **Zero-config agent profiles** — Auto-detects **Claude Code** (`claude`), **Codex** (`codex`), **opencode** (`opencode`), and your default shell on `PATH`, and lets you add or override profiles in `settings.json`.
+- **Zero-config agent profiles** — Finds **Claude Code**, **Codex**, **opencode**, **pi**, **Gemini CLI**, **GitHub Copilot**, **Cursor**, **Amp**, **Droid**, and your default shell on `PATH`, and lets you add or override profiles in `settings.json`.
+- **A model and effort for each agent** — Set them in Settings, where `Tab` completes the models the agent lists and the command that will run shows as you type. Ask AI can use a different agent, model, or effort than the panel.
 - **Send document context directly** — `Ctrl+Alt+R` saves the file and pastes an agent-native file+line reference (such as `@note.md#L12-14` for Claude Code) into the active prompt without pressing Enter; `Ctrl+Alt+S` sends the selected text or current block in a fenced excerpt with its line range.
 - **Region-aware shortcuts** — Document shortcuts work while editing, while terminal keys (`Ctrl+P`, `Ctrl+S`, `Ctrl+R`, `Esc`) pass through untouched when the agent panel has focus.
 
@@ -49,7 +50,7 @@ Built for editing the same file alongside coding agents or external tools:
 - **One line under your text (`Ctrl+J`)** — Opens right below the selected blocks, or the block at the cursor, and takes any request in your own words. `Enter` asks for a rewrite, `Alt+Enter` for something to go below; `↑` brings back the last request. On an empty line it writes something new there.
 - **See it before it goes in** — The reply appears in place, in the page's own type, with the text it would replace dimmed. `Enter` puts it in as one undoable step, `Alt+Enter` puts it in the other way, and `Esc` discards it (or stops the command while it runs). If you edited the text in the meantime, the reply can only go below it.
 - **Your own actions** — Requests you use often can be saved under a name in `settings.json` and run from the command palette.
-- **No keys, no lock-in** — Automatically uses the first available CLI on `PATH` (`claude -p`, `codex exec`, or `opencode run`) or any custom command defined in `settings.json`.
+- **No keys, no lock-in** — Automatically uses the first of those agents on `PATH` (`claude -p`, `codex exec`, `opencode run`, `pi -p`, …) or any custom command defined in `settings.json`.
 
 ### Rich Content & Export
 - **Typeset TeX math blocks (`$$ … $$`)** — Render as typeset formulas; click a formula or move the caret into it to edit the source with a live preview underneath. Inline math and footnote references keep distinct styling.
@@ -57,8 +58,20 @@ Built for editing the same file alongside coding agents or external tools:
 - **Tables** — Insert tables (`Ctrl+T`), add/delete rows (`Ctrl+Enter` / `Ctrl+Shift+Backspace`), and manage columns and headers from the command palette.
 - **Standalone HTML export** — Export the current document as a self-contained HTML file with adaptive light/dark styling, GFM tables, task lists, footnotes, and preserved relative image links.
 
-### Blog Writing Mode (Hugo, Hexo, Jekyll, Zola, Astro, Eleventy, Docusaurus)
-Automatically activates when opening a folder or file inside a supported static-site generator (detected from its config file) and stays out of the way for ordinary Markdown files:
+### Blog Writing Mode
+Automatically activates when opening a folder or file inside a supported static-site generator and stays out of the way for ordinary Markdown files.
+
+| Generator | Detected by | New posts go in |
+| --- | --- | --- |
+| Hugo | `hugo.toml`/`.yaml`/`.yml`/`.json`, `config/_default/`, or an older `config.*` beside `content/` | `content/posts`, or an existing `content/post`, `blog` or `articles` |
+| Hexo | `_config.yml` with `scaffolds/`, `source/_posts/`, or `hexo` in `package.json` | `source/_drafts`, then `source/_posts` once published |
+| Jekyll | any other `_config.yml` | `_drafts`, then `_posts` once published |
+| Zola | `config.toml` with `base_url`, beside `content/` | `content/blog`, `posts` or `post` if one exists, else `content` |
+| Astro | `astro.config.*` | `src/content/blog`, or a similar existing folder |
+| Eleventy | `.eleventy.js` or `eleventy.config.*` | `posts`, or an existing folder such as `src/posts` or `blog` |
+| Docusaurus | `docusaurus.config.*` | `blog` |
+
+In a blog you get:
 - **Lossless front matter header** — Shows the front matter at the top of the page as a borderless title and compact metadata strip (Draft/Published status pill, short date, inline `#tags`, and a collapsible **Details** drawer for full date with one-click *Now*, slug, tags and categories with site-wide counts and Tab completion, description, any other keys, and *Edit as text*) in both YAML (`---`) and TOML (`+++`). Edits update only the changed lines, preserving comments, key order, and quoting style.
 - **New Post (`Ctrl+Alt+N`) & Publish Post** — Creates posts following generator conventions (Hugo/Zola page bundles, Hugo archetypes, Hexo scaffolds, Hexo/Jekyll `_drafts`). Publishing flips `draft` off, updates the date, moves `_drafts` into posts when needed, and optionally runs a configured `blog.publish` command in the agent panel.
 - **Cross-post linking (`[[` or `Ctrl+Alt+K`)** — Fuzzy-pick another post to insert generator-native links (`{{< ref ... >}}`, `@/blog/...`, `{% post_link ... %}`, `{% post_url ... %}`, or relative paths).
@@ -133,7 +146,7 @@ See [`docs/KEYS.md`](docs/KEYS.md) for the complete shortcut reference, formatti
 
 ## Configuration
 
-Press `mod+,` (or run **Settings…** from the command palette) to show Settings in the document's place, in the same text column, so you can watch the reading width and theme change as you set them. It also has the agent panel's text size, shortcut hints (`shortcut_hints`), the CLI that runs AI actions and, inside a blog, the site and its publish command. The page's title switches to Shortcuts, and `Esc` goes back to the document where you left it. The pages link to `settings.json` and `keymap.json`.
+Press `mod+,` (or run **Settings…** from the command palette) to show Settings in the document's place, in the same text column, so you can watch the reading width and theme change as you set them. It also has the agent panel's text size, shortcut hints (`shortcut_hints`), the model and effort of each installed agent, the agent that answers Ask AI and, inside a blog, the site and its publish command. The page's title switches to Shortcuts, and `Esc` goes back to the document where you left it. The pages link to `settings.json` and `keymap.json`.
 
 For deeper customization, Marknext reads optional configuration files from your config directory (also reachable via **Open Settings Folder** in the palette):
 
@@ -142,7 +155,7 @@ For deeper customization, Marknext reads optional configuration files from your 
 
 ### `settings.json`
 
-Configure appearance (`appearance`), custom agent panel profiles (`agents`), inline AI runners or actions (`ai`), and blog publish commands (`blog.publish`):
+Configure appearance (`appearance`), agent panel profiles and their models (`agents`), inline AI runners or actions (`ai`), and blog publish commands (`blog.publish`):
 
 ```json
 {
@@ -152,7 +165,8 @@ Configure appearance (`appearance`), custom agent panel profiles (`agents`), inl
       "name": "aider",
       "command": ["aider", "--no-pretty"],
       "reference": "/add {file} "
-    }
+    },
+    { "name": "Codex", "model": "gpt-6-sol", "effort": "high" }
   ],
   "ai": {
     "use": "llm",
@@ -174,6 +188,8 @@ Configure appearance (`appearance`), custom agent panel profiles (`agents`), inl
 ```
 
 - Agent `reference` templates support `{file}` (relative to the workspace), `{path}` (absolute), `{start}`, and `{end}` (1-based line numbers).
+- `model` and `effort` work for the agents Marknext knows, and for a `command` of your own that starts one of them (`["codex", "--full-auto"]`). Leave them out to use the agent's own default. Each agent has its own efforts; Settings lists them, and an unknown one is reported at startup.
+- `ai` takes a `model` and an `effort` too, for the agent in `use`. Without them, Ask AI uses that agent's values from `agents`. A runner with any other command sets its model in the command, as `llm` does above.
 - Inline AI runners substitute `{prompt}` into an argument if present, or otherwise write the prompt to `stdin`. Action `mode` is `"replace"` or `"below"`.
 - Blog `publish` commands run in the agent panel from the site root and support `{title}`, `{file}`, and `{path}`.
 

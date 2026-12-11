@@ -234,7 +234,7 @@ pub(super) fn page_view(ctx: &Ctx) -> impl Fn() -> AnyElement + 'static {
 
         let header = view()
             .w_full()
-            .max_w(column.clone())
+            .max_w(column)
             .flex_shrink_0()
             .px_8()
             .pt(px(ABOVE_TITLE))

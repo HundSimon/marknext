@@ -185,7 +185,7 @@ impl Ctx {
     /// The command that answers; says why when there is none.
     fn ai_command(&self) -> Option<Runner> {
         let Some(runner) = self.ai.config.borrow().runner().cloned() else {
-            self.say("No AI command found: install claude, codex or opencode, or set \"ai\" in settings.json");
+            self.say("No AI command found: install claude, codex, opencode or pi, or set \"ai\" in settings.json");
             return None;
         };
         if !runner.available() {
@@ -380,7 +380,8 @@ impl Ctx {
         let mode = if request.below { Mode::Below } else { Mode::Replace };
         let prompt = actions::prompt(&request.instruction, mode, &blocks.markdown, place);
         let cwd = self.panel.cwd.borrow().clone();
-        let run = self.ai.owner.run(|| Run::start(&runner, prompt, cwd));
+        let launch = runner.launch(&self.asking_choice(&runner.name));
+        let run = self.ai.owner.run(|| Run::start(&launch, prompt, cwd));
         *line.run.borrow_mut() = Some((run, blocks));
         line.tool.set(runner.name);
         line.stale.set(false);
