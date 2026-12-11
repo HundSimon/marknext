@@ -39,9 +39,10 @@ use crate::{
         panel::Panel,
         profiles,
     },
-    commands::{self, Binding, COMMANDS, Region, fuzzy},
+    commands::{self, Binding, COMMANDS, Region},
     doc::{DiskChange, Document, Heading, assets, disk::Stamp},
     markdown,
+    matching::fuzzy,
     settings::{self, Draft, Recent, Session},
     ui,
     workspace::{self, search::Hit},
@@ -67,6 +68,22 @@ fn folder_of(path: Option<PathBuf>) -> Option<PathBuf> {
 fn fence_for(text: &str) -> String {
     let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
     "`".repeat(longest.max(2) + 1)
+}
+
+/// The items `query` leaves, the best match first. They keep their groups
+/// only while nothing is typed: the order is by match then, not by group.
+fn best_first(query: &str, items: Vec<CommandItem>) -> Vec<CommandItem> {
+    if query.trim().is_empty() {
+        return items;
+    }
+    fuzzy::rank(query, items.iter().map(|i| i.label.as_ref()))
+        .into_iter()
+        .map(|i| {
+            let mut item = items[i].clone();
+            item.group = None;
+            item
+        })
+        .collect()
 }
 
 fn markdown_filter() -> FileFilter {
@@ -128,6 +145,8 @@ struct FindBar {
     with: Signal<String>,
     /// The current match (from 1) and how many there are.
     status: Signal<(Option<usize>, usize)>,
+    /// The matches are only close to what was typed.
+    near: Signal<bool>,
     /// Changed to make the bar again, which focuses its field.
     mount: Signal<u64>,
 }
@@ -560,7 +579,7 @@ impl Ctx {
             }
         }
         self.source_mode.set(false);
-        self.document.go_to_line(hit.line, self.query.get_untracked().trim());
+        self.document.go_to_line(hit.line, &hit.found);
         self.say(format!("{}:{}", crate::platform::slashed(&hit.path), hit.line));
         self.remember();
         self.focus_document();
@@ -570,6 +589,10 @@ impl Ctx {
         let status = if self.find.open.get_untracked() { self.document.find_status() } else { (None, 0) };
         if status != self.find.status.get_untracked() {
             self.find.status.set(status);
+        }
+        let near = self.document.find_is_near();
+        if near != self.find.near.get_untracked() {
+            self.find.near.set(near);
         }
     }
 
@@ -589,7 +612,7 @@ impl Ctx {
         self.find.replace.set(replace);
         self.find.open.set(true);
         self.find.mount.update(|n| *n += 1);
-        self.document.find(&self.find.query.get_untracked());
+        self.document.find(&self.find.query.get_untracked(), replace);
         self.update_find_status();
     }
 
@@ -598,7 +621,7 @@ impl Ctx {
             return;
         }
         self.find.open.set(false);
-        self.document.find("");
+        self.document.find("", false);
         self.update_find_status();
         self.focus_document();
     }
@@ -1510,6 +1533,7 @@ pub fn shell() -> impl IntoElement {
             query: signal(String::new()),
             with: signal(String::new()),
             status: signal((None, 0)),
+            near: signal(false),
             mount: signal(0),
         },
         hits: signal(Vec::new()),
@@ -1858,6 +1882,7 @@ pub fn shell() -> impl IntoElement {
                     })
                 }
             };
+            let listed = ctx.query;
             let own_items = !matches!(mode, PaletteMode::Commands | PaletteMode::Agents | PaletteMode::Shortcodes);
             let one_answer = mode == PaletteMode::NewPost;
             let blog_items = {
@@ -1938,19 +1963,17 @@ pub fn shell() -> impl IntoElement {
                 view().flex_1().items_center().px_4().pt(px(80.0)).child(
                     command()
                         .items(move || match mode {
-                            PaletteMode::Commands => command_items(),
-                            PaletteMode::Agents => agents_only(),
-                            PaletteMode::Shortcodes => shortcodes_items.clone(),
+                            PaletteMode::Commands => best_first(&listed.get(), command_items()),
+                            PaletteMode::Agents => best_first(&listed.get(), agents_only()),
+                            PaletteMode::Shortcodes => best_first(&listed.get(), shortcodes_items.clone()),
                             PaletteMode::Files => file_items(),
                             PaletteMode::Headings => heading_items(),
                             PaletteMode::Search => hit_items(),
                             PaletteMode::NewPost | PaletteMode::LinkPost => blog_items(),
                         })
-                        .filterable(!own_items)
+                        .filterable(false)
                         .on_query_change(move |q: &SharedString| {
-                            if own_items {
-                                on_query.query.set(q.to_string());
-                            }
+                            on_query.query.set(q.to_string());
                             if mode == PaletteMode::Search {
                                 on_query.search(q.to_string());
                             }
@@ -2303,7 +2326,7 @@ pub fn shell() -> impl IntoElement {
                 .test_id("find-query")
                 .on_change(move |q: &str| {
                     on_change.find.query.set(q.to_owned());
-                    on_change.document.find(q);
+                    on_change.document.find(q, find.replace.get_untracked());
                     on_change.update_find_status();
                 })
                 .on_submit(move |_: &str| on_submit.find_step(true))
@@ -2315,11 +2338,12 @@ pub fn shell() -> impl IntoElement {
             let no_matches = move || find.status.with(|(_, count)| *count == 0);
             let status = move || {
                 let (current, count) = find.status.get();
+                let about = if find.near.get() { "≈ " } else { "" };
                 match (current, count) {
                     _ if find.query.get().is_empty() => String::new(),
                     (_, 0) => "No results".to_owned(),
-                    (Some(at), n) => format!("{at} of {n}"),
-                    (None, n) => format!("{n} found"),
+                    (Some(at), n) => format!("{about}{at} of {n}"),
+                    (None, n) => format!("{about}{n} found"),
                 }
             };
             let replace_row = {

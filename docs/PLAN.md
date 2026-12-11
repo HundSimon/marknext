@@ -152,6 +152,7 @@ Direct dependencies, pinned exactly (`=0.8.1`) and upgraded on purpose between m
 | `markdown` | our parser needs source positions and extension options | no, nsh-base uses it |
 | `serde_json`, `serde` with derive | node attributes are `serde_json::Value`; settings and keymap files | no |
 | `log` | nsh logs through it | no |
+| `unicode-normalization` | the plain letters of accented ones, for searching | no, nsh-base's math uses it |
 | `nsh-testing`, `nsh-engine` (dev only) | headless UI tests | test builds only |
 
 Written in-house instead: the PTY layer (about 200 lines of FFI over symbols the C library already exports), file
@@ -169,7 +170,8 @@ src/main.rs      args, logger, run_app on the platform backend (as in nsh's Rust
 src/lib.rs       mod lines, #[native_module], the App root and nothing else (nsh convention)
 src/shell.rs     window, title bar, panels, focus regions
 src/ui/          theme tokens and styled wrappers over nsh-base
-src/commands/    registry, default-{linux,macos,windows}.json, palette, fuzzy ranking
+src/commands/    registry, default-{linux,macos,windows}.json, palette
+src/matching/    fuzzy ranking, pinyin and other readings, misspellings
 src/doc/         document lifecycle, save, autosave, reload, merge
 src/markdown/    schema, parse, write, style attributes, source map
 src/editor/      RichEditor wiring, node views, keymap plugin, source mode, focus and typewriter modes

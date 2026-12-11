@@ -1795,6 +1795,7 @@ dependencies = [
  "nsh-platform-windows",
  "nsh-testing",
  "serde_json",
+ "unicode-normalization",
 ]
 
 [[package]]

@@ -12,12 +12,13 @@ use super::{
     frontmatter::{FrontMatter, Format},
     time,
 };
+use crate::matching::{Closeness, Query, is_japanese};
 
 /// The most posts listed.
 const LIMIT: usize = 5000;
 
 /// One post.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Post {
     pub path: PathBuf,
     pub title: String,
@@ -177,18 +178,26 @@ pub fn partial<'a>(known: &[(String, usize)], typed: &'a str) -> &'a str {
 
 /// The terms of `known` (the most used first) to offer while `typed` is
 /// written: those it lacks, narrowed to the ones holding the term being
-/// typed, those starting with it first. While a term is being typed, the
+/// typed, those starting with it first, then those typed that way on a
+/// keyboard (`zhongwen` or `zw` for 中文). While a term is being typed, the
 /// first is what Tab puts in its place.
 pub fn suggest(known: &[(String, usize)], typed: &str) -> Vec<(String, usize)> {
     let partial = partial(known, typed).to_lowercase();
+    let query = Query::new(&partial);
+    let japanese = known.iter().any(|(t, _)| is_japanese(t));
+    // No close spellings: Tab would put a known term in place of a new one.
+    let holds = |term: &str| partial.is_empty() || query.rate(&term.chars().collect::<Vec<_>>(), Closeness::Initials, japanese).is_some();
     let done: Vec<&str> = typed.split(',').map(str::trim).filter(|t| !t.is_empty()).collect();
     let mut found: Vec<(String, usize)> = known
         .iter()
-        .filter(|(t, _)| !done.iter().any(|d| same(d, t)) && t.to_lowercase().contains(&partial))
+        .filter(|(t, _)| !done.iter().any(|d| same(d, t)) && holds(t))
         .cloned()
         .collect();
     // Stable: the most used first among those starting with it, then the rest.
-    found.sort_by_key(|(t, _)| !t.to_lowercase().starts_with(&partial));
+    found.sort_by_key(|(t, _)| {
+        let term = t.to_lowercase();
+        (!term.starts_with(&partial), !term.contains(&partial))
+    });
     found
 }
 
@@ -210,19 +219,35 @@ pub fn complete(known: &[(String, usize)], typed: &str, term: &str) -> String {
     format!("{head}{term}, ")
 }
 
-/// Whether `post` is one `filter` asks for: words in its title, `#tag`
-/// for a tag, `draft` for drafts.
-pub fn matches(post: &Post, filter: &str) -> bool {
-    filter.split_whitespace().all(|term| {
-        let term = term.to_lowercase();
-        if let Some(tag) = term.strip_prefix('#') {
-            post.tags.iter().chain(&post.categories).any(|t| t.to_lowercase().contains(tag))
-        } else if term == "draft" || term == "drafts" {
-            post.draft || post.title.to_lowercase().contains(&term)
-        } else {
-            post.title.to_lowercase().contains(&term) || post.date.contains(&term)
-        }
-    })
+/// The posts `filter` asks for, in their order: words in the title, `#tag`
+/// for a tag, `draft` for drafts. Words are found as typed or by how the
+/// title is typed on a keyboard, and with a slip in them when no post
+/// matches otherwise.
+pub fn narrowed<'a>(posts: &'a [Post], filter: &str) -> Vec<&'a Post> {
+    let terms: Vec<(String, Query)> = filter
+        .split_whitespace()
+        .map(|term| {
+            let term = term.to_lowercase();
+            let query = Query::new(term.strip_prefix('#').unwrap_or(&term));
+            (term, query)
+        })
+        .collect();
+    let japanese = !terms.is_empty() && posts.iter().any(|p| is_japanese(&p.title));
+    let within = |limit: Closeness| -> Vec<&Post> {
+        let holds = |text: &str, query: &Query| query.rate(&text.chars().collect::<Vec<_>>(), limit, japanese).is_some();
+        let asked = |post: &Post| {
+            terms.iter().all(|(term, query)| {
+                if term.starts_with('#') {
+                    query.is_empty() || post.tags.iter().chain(&post.categories).any(|t| holds(t, query))
+                } else {
+                    (post.draft && matches!(term.as_str(), "draft" | "drafts")) || post.date.contains(term) || holds(&post.title, query)
+                }
+            })
+        };
+        posts.iter().filter(|p| asked(p)).collect()
+    };
+    let found = within(Closeness::Initials);
+    if found.is_empty() { within(Closeness::Near) } else { found }
 }
 
 #[cfg(test)]
@@ -249,9 +274,13 @@ mod tests {
         assert_eq!(posts[1].date, "2026-01-02");
         assert!(posts[2].draft && !posts[0].draft);
         assert_eq!(tags(&posts), vec![("rust".to_owned(), 2), ("go".to_owned(), 1)]);
-        assert!(matches(&posts[1], "#go fir"));
-        assert!(!matches(&posts[0], "#go"));
-        assert!(matches(&posts[2], "draft"));
+        let narrow = |filter: &str| narrowed(&posts, filter).into_iter().map(|p| p.title.as_str()).collect::<Vec<_>>();
+        assert_eq!(narrow(""), titles);
+        assert_eq!(narrow("#go fir"), ["First"]);
+        assert_eq!(narrow("#go"), ["First"]);
+        assert_eq!(narrow("draft"), ["idea"]);
+        assert_eq!(narrow("2026-03"), ["Second"]);
+        assert_eq!(narrow("secnod"), ["Second"]);
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -275,6 +304,22 @@ mod tests {
         assert_eq!(titles, ["b-evening", "c-noon", "a-morning", "d-day-before"]);
         assert_eq!(listed[0].date, "2026-03-04");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn posts_and_tags_are_found_by_how_they_are_typed() {
+        let post = |title: &str, tag: &str| Post { title: title.to_owned(), tags: vec![tag.to_owned()], ..Post::default() };
+        let posts = [post("北京旅行", "旅行"), post("Rust 笔记", "技术"), post("Trip notes", "travel")];
+        let narrow = |filter: &str| narrowed(&posts, filter).into_iter().map(|p| p.title.as_str()).collect::<Vec<_>>();
+        assert_eq!(narrow("beijing"), ["北京旅行"]);
+        assert_eq!(narrow("rust bj"), ["Rust 笔记"]);
+        assert_eq!(narrow("#jishu"), ["Rust 笔记"]);
+        assert_eq!(narrow("lvxing"), ["北京旅行"]);
+        let known = [("技术", 3), ("中文", 2), ("jsx", 1)].map(|(t, n)| (t.to_owned(), n));
+        let offered = |typed: &str| suggest(&known, typed).into_iter().map(|(t, _)| t).collect::<Vec<_>>();
+        assert_eq!(offered("zhongw"), ["中文"]);
+        assert_eq!(offered("js"), ["jsx", "技术"]);
+        assert_eq!(complete(&known, "jsx, zw", "中文"), "jsx, 中文, ");
     }
 
     #[test]

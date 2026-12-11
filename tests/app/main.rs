@@ -12,6 +12,7 @@ mod draft;
 mod hygiene;
 mod pages;
 mod perf_spike;
+mod search;
 mod settings;
 mod ui_polish;
 

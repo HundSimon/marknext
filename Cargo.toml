@@ -32,6 +32,9 @@ serde_json = "1"
 # Dates in front matter: already in nsh-base's graph with these features.
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 
+# The plain letters of accented ones, for searching: already in nsh-base's graph.
+unicode-normalization = "0.1"
+
 [target.'cfg(unix)'.dependencies]
 # The local time zone's offset (localtime_r): already in the graph through GTK.
 libc = "0.2"

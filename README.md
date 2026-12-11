@@ -69,6 +69,7 @@ Automatically activates when opening a folder or file inside a supported static-
 - **Command palette & jump modes** — Fuzzy-ranked command palette (`Ctrl+Shift+P`) with live individual keycap badges and navigation hints, a **Shortcuts** page (`Ctrl+Shift+/`) that groups every key by the keys you hold down and filters as you type, quick file switcher (`Ctrl+P`, recent files + workspace), heading jump (`Ctrl+Shift+O`), and workspace-wide search (`Ctrl+Shift+F`, powered by `rg` with a built-in Rust fallback). Shortcut keycaps and tooltips stay in sync with `keymap.json` and can be hidden in Settings (`shortcut_hints`).
 - **Workspace sidebar (`Ctrl+Shift+L`)** — Switch between the Git-aware Markdown file tree (`Ctrl+Shift+E`, respecting `.gitignore`), a live document outline, and (in blogs) the filterable posts list.
 - **Find & Replace (`Ctrl+F` / `Ctrl+H`)** — Smart-case search with live match highlighting, match counts, and single-step undoable Replace All (`Ctrl+Alt+Enter`).
+- **Search without switching input methods** — Every search finds Chinese by pinyin or its first letters (`beijing` or `bj` for 北京), Japanese by romaji, Korean by romanization or two-set keys, and accented words without their accents. Misspelled words are found when nothing else matches.
 - **Draft recovery, session restore & single instance** — Untitled documents are continuously backed up as drafts; launching with no arguments restores your last workspace, file, cursor position, sidebar, column width, and agent text size. On Linux and Windows, opening another file with `marknext FILE` reuses the existing window.
 
 ---
@@ -193,7 +194,7 @@ Set `MARKNEXT_LOG` (`error`, `warn`, `info`, `debug`, `trace`) to control diagno
 
 ## Development
 
-Marknext keeps a strict dependency budget: `default-features = false` on all `nsh-*` crates (omitting QuickJS, `wgpu`, updater, and network stacks), with in-house modules for lossless Markdown (`src/markdown/`), block diff/merge and atomic disk watching (`src/doc/`), static-site blog workflows (`src/blog/`), native PTY and agent-TUI terminal emulation (`src/term/`), agent profiles and inline AI actions (`src/agent/`), commands/keymaps (`src/commands/`), and workspace indexing/search (`src/workspace/`).
+Marknext keeps a strict dependency budget: `default-features = false` on all `nsh-*` crates (omitting QuickJS, `wgpu`, updater, and network stacks), with in-house modules for lossless Markdown (`src/markdown/`), block diff/merge and atomic disk watching (`src/doc/`), static-site blog workflows (`src/blog/`), native PTY and agent-TUI terminal emulation (`src/term/`), agent profiles and inline AI actions (`src/agent/`), commands/keymaps (`src/commands/`), workspace indexing/search (`src/workspace/`), and fuzzy and pinyin matching (`src/matching/`).
 
 ```sh
 cargo test --locked --lib     # fast unit tests

@@ -15,6 +15,7 @@ use nsh_core::{
 use super::Ctx;
 use crate::{
     commands::{self, Binding, COMMANDS, Region},
+    matching::{Closeness, Query},
     ui,
 };
 
@@ -226,27 +227,35 @@ fn merge_headings(rows: &mut Vec<Row>) {
 }
 
 impl Row {
-    /// Whether every term of `query` is in the command or its keys. A term
-    /// with a `+` is a shortcut (`ctrl+b`): all of its keys have to be there.
-    fn matches(&self, query: &str) -> bool {
+    /// Whether every term of `query` is in the command or its keys, with a
+    /// slip in it when `near`. A term with a `+` is a shortcut (`ctrl+b`):
+    /// all of its keys have to be there.
+    fn matches(&self, query: &str, near: bool) -> bool {
+        let slipped = |term: &str| near && Query::new(term).rate(&self.words.chars().collect::<Vec<_>>(), Closeness::Near, false).is_some();
         query.to_lowercase().split_whitespace().all(|term| {
             let keys: Vec<&str> = term.split('+').filter(|k| !k.is_empty()).collect();
             if term.contains('+') && !keys.is_empty() {
                 return keys.iter().all(|k| self.names.iter().any(|n| n == k));
             }
-            self.words.contains(term) || self.names.iter().any(|n| if term.chars().count() == 1 { n == term } else { n.starts_with(term) })
+            self.words.contains(term) || self.names.iter().any(|n| if term.chars().count() == 1 { n == term } else { n.starts_with(term) }) || slipped(term)
         })
     }
 }
 
-/// The groups `query` leaves; without one, those with keys.
+/// The groups `query` leaves; without one, those with keys. A misspelled
+/// query leaves those it is close to.
 fn narrowed(groups: &[Group], query: &str) -> Vec<Group> {
+    let found = narrowed_to(groups, query, false);
+    if found.is_empty() { narrowed_to(groups, query, true) } else { found }
+}
+
+fn narrowed_to(groups: &[Group], query: &str, near: bool) -> Vec<Group> {
     let all = query.trim().is_empty();
     groups
         .iter()
         .filter_map(|group| {
             let rows: Vec<Row> =
-                group.rows.iter().filter(|r| if all { r.keys != Keys::None } else { r.matches(query) }).cloned().collect();
+                group.rows.iter().filter(|r| if all { r.keys != Keys::None } else { r.matches(query, near) }).cloned().collect();
             (!rows.is_empty()).then(|| Group { heading: group.heading.clone(), rows })
         })
         .collect()
@@ -482,6 +491,7 @@ mod tests {
         assert!(labels("esc").contains(&"Close the Find Bar".to_owned()));
         assert!(labels("export").iter().any(|l| l.contains("Export")), "a command without a key is found");
         assert!(labels("zzz").is_empty());
+        assert!(labels("serach").contains(&"Search in Files…".to_owned()), "a slip is forgiven");
         assert!(narrowed(&groups, "  ").iter().all(|g| g.heading != Heading::Words("No shortcut")));
     }
 

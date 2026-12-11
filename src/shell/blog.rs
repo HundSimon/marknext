@@ -394,7 +394,7 @@ impl Ctx {
                 let posts = self.posts.get();
                 let here = self.document.path().and_then(|p| std::path::absolute(p).ok());
                 let labels: Vec<String> = posts.iter().map(|p| p.title.clone()).collect();
-                crate::commands::fuzzy::rank(&query, labels.iter().map(String::as_str))
+                crate::matching::fuzzy::rank(&query, labels.iter().map(String::as_str))
                     .into_iter()
                     .filter(|&i| Some(&posts[i].path) != here.as_ref())
                     .take(200)
@@ -1233,8 +1233,8 @@ pub(super) fn posts_list(ctx: &Ctx) -> impl Fn() -> AnyElement + 'static {
         let filtered_items = computed(move || {
             let query = filter.get();
             posts.with(|list| {
-                list.iter()
-                    .filter(|p| posts::matches(p, &query))
+                posts::narrowed(list, &query)
+                    .into_iter()
                     .map(|p| TreeItem::new(format!("post:{}", p.path.display()), p.title.clone()))
                     .collect::<Vec<_>>()
             })

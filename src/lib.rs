@@ -9,6 +9,7 @@ pub mod doc;
 pub mod ime;
 pub mod logger;
 pub mod markdown;
+pub mod matching;
 pub mod platform;
 pub mod settings;
 mod shell;

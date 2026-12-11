@@ -146,6 +146,29 @@ replace field: Enter there replaces the current match and goes to the next, and 
 every match in one step that Ctrl+Z takes back. Escape closes the bar, from its fields or from the document. Case is
 ignored unless the search has capitals.
 
+Text that is nowhere in the document as typed is looked for by how it is typed on a keyboard, and then misspelled (see
+below). The count starts with ≈ when the matches are only close. While the replace field shows, only text as typed is
+found, so a replacement never changes a word you did not write.
+
+## How searches match
+
+This goes for Find, Search in Files, Go to File, Go to Heading, the palette, the posts filter, the post picker and tag
+suggestions. The Shortcuts filter only forgives misspellings.
+
+| Text | Found by |
+|---|---|
+| Chinese: 北京 | pinyin without tones (`beijing`, `bei jing`, `beij`) or first letters (`bj`); every reading of a character counts, and ü is `v` or `u` |
+| Japanese: 日本語, カード | romaji (`nihongo`, `ka-do`); kanji are read in Japanese only where there is kana beside them |
+| Korean: 한글 | romanization (`hangeul`), the keys of the two-set layout (`gksrmf`) or first consonants (`ㅎㄱ`) |
+| Accented letters: café, Việt | the plain letters (`cafe`, `viet`) |
+
+Text as typed always comes first. A word of four letters or more may have a letter wrong, missing, extra or swapped (two
+from eight letters on), and pinyin may mix up `z`/`zh`, `c`/`ch`, `s`/`sh` and `n`/`ng`, but such matches show only when
+there are no others. Tag suggestions leave them out, so that Tab does not change a new tag into an old one.
+
+Go to File, Go to Heading, the post picker and the palette also take letters that are apart (`gthead` for Go to
+Heading), the best match first. Search in Files also finds lines that hold all the words in another order.
+
 ## The workspace
 
 The workspace is the folder the sidebar, Go to File and Search in Files look in. It is the folder given on the command
@@ -155,8 +178,8 @@ folder. In a repository the files are those git lists, so ignored files stay out
 The sidebar shows the folder's Markdown files or the document's outline. In the files, Enter opens a file and the
 arrows move and open folders. In the outline, moving to a heading scrolls the document there and Enter puts the
 cursor in it. With the focus on the sidebar's tabs (Shift+Tab from the files or the outline), the left and right
-arrows switch between them and Enter goes into the list. Search in Files uses `rg`, or `grep` where rg is not
-installed; picking a result opens the file with the match selected.
+arrows switch between them and Enter goes into the list. Search in Files uses `rg` where it is
+installed and reads the files itself for the rest; picking a result opens the file with the match selected.
 
 Started without a file, Marknext opens the last workspace and file, with the cursor where it was. On Linux it runs
 once: `marknext notes.md` while it runs opens `notes.md` in the window that is already open.

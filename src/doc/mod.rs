@@ -34,6 +34,7 @@ use nsh_core::Points;
 use crate::{
     blog::{Site, frontmatter::FrontMatter},
     markdown::{self, RAW_BLOCK, RAW_INLINE, Source, raw_kind},
+    matching::Closeness,
 };
 use ask::Held;
 use disk::Stamp;
@@ -696,12 +697,13 @@ impl Document {
     }
 
     /// Highlights `query` (nothing when empty), the match at or after the
-    /// cursor current.
-    pub fn find(&self, query: &str) {
+    /// cursor current. What is not there as typed is looked for by how it is
+    /// typed on a keyboard and then misspelled, unless `exact`.
+    pub fn find(&self, query: &str, exact: bool) {
         let state = self.session.state();
         let from = state.selection().from();
         let mut tr = state.tr();
-        tr.set_meta(find::SET, serde_json::json!({ "query": query, "from": from }));
+        tr.set_meta(find::SET, serde_json::json!({ "query": query, "from": from, "exact": exact }));
         tr.set_meta("addToHistory", serde_json::Value::Bool(false));
         if let Ok(next) = state.apply(tr) {
             self.session.update_state(next);
@@ -712,6 +714,11 @@ impl Document {
     pub fn find_status(&self) -> (Option<usize>, usize) {
         let found = find::found(&self.session.state());
         (found.current.map(|c| c + 1), found.matches.len())
+    }
+
+    /// Whether what is found is only close to what was asked for.
+    pub fn find_is_near(&self) -> bool {
+        find::found(&self.session.state()).how == Closeness::Near
     }
 
     /// Makes the next (or previous) match current, selects it and scrolls
@@ -740,11 +747,11 @@ impl Document {
     }
 
     /// Replaces the current match with `with` and makes the next one
-    /// current; false when there is none.
+    /// current; false when there is none. Only text as typed is replaced.
     pub fn replace_current(&self, with: &str) -> bool {
         let state = self.session.state();
         let found = find::found(&state);
-        let Some(current) = found.current else { return false };
+        let Some(current) = found.current.filter(|_| found.how == Closeness::Literal) else { return false };
         let (from, to) = found.matches[current];
         let mut tr = state.tr();
         tr.insert_text(with, Some(from), Some(to));
@@ -763,11 +770,12 @@ impl Document {
         true
     }
 
-    /// Replaces every match with `with` as one undoable step; how many.
+    /// Replaces every match with `with` as one undoable step; how many. Only
+    /// text as typed is replaced.
     pub fn replace_all(&self, with: &str) -> usize {
         let state = self.session.state();
         let found = find::found(&state);
-        if found.matches.is_empty() {
+        if found.matches.is_empty() || found.how != Closeness::Literal {
             return 0;
         }
         let mut tr = state.tr();
@@ -1400,7 +1408,7 @@ mod block_tests {
     #[test]
     fn find_steps_through_matches_and_replaces_them() {
         let document = doc("# Cats\n\nOne cat, two cats.\n\nNo dogs.\n");
-        document.find("cat");
+        document.find("cat", true);
         assert_eq!(document.find_status(), (Some(1), 3));
         document.find_step(true);
         assert_eq!((document.find_status(), selected(&document).as_str()), ((Some(2), 3), "cat"));
@@ -1416,7 +1424,23 @@ mod block_tests {
         // One step back.
         document.session.run(&markdown::command("undo", &serde_json::Value::Null).unwrap());
         assert_eq!(document.markdown(), "# Cats\n\nOne cat, two dogs.\n\nNo dogs.\n");
-        document.find("");
+        document.find("", true);
+        assert_eq!(document.find_status(), (None, 0));
+    }
+
+    #[test]
+    fn only_text_as_typed_is_replaced() {
+        let document = doc("AI 爱 AI\n");
+        document.find("AI", true);
+        assert!(document.replace_current("x") && document.replace_current("x"));
+        assert!(!document.replace_current("x"));
+        // Found by its sound, which is for looking only.
+        document.find("ai", false);
+        assert_eq!(document.find_status(), (Some(1), 1));
+        assert!(!document.replace_current("x"));
+        assert_eq!(document.replace_all("x"), 0);
+        assert_eq!(document.markdown(), "x 爱 x\n");
+        document.find("ai", true);
         assert_eq!(document.find_status(), (None, 0));
     }
 
