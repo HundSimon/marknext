@@ -333,7 +333,7 @@ impl Ctx {
             .iter()
             .map(|part| part.replace("{title}", &title).replace("{file}", &shown).replace("{path}", &published.display().to_string()))
             .collect();
-        let profile = Profile { name: "Publish".into(), command, reference: String::new() };
+        let profile = Profile { name: "Publish".into(), command, reference: String::new(), choice: Default::default() };
         self.panel.open_in(&profile, &site.root);
         self.panel_shown.set(true);
         self.say(format!("Published {title}; running the publish command in the agent panel"));

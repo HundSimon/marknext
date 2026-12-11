@@ -165,7 +165,14 @@ once: `marknext notes.md` while it runs opens `notes.md` in the window that is a
 
 mod+, (or "Settings…" in the palette) shows Settings in the document's place, in the same text column. It sets the
 theme, the reading width (a preset or 80-point steps), the agent panel's text size, whether keycap hints and tooltips
-show, and which CLI runs the AI actions. Inside a blog it also lists the blog's folder and its publish command.
+show, the model and effort each installed agent starts with, and which agent answers Ask AI. Inside a blog it also lists
+the blog's folder and its publish command.
+
+In a model or effort field, the rest of a known word shows in grey: Tab takes it and moves on, Enter takes it and stays.
+Up and Down step through an agent's efforts. A field left empty shows what applies instead: the agent's own default or,
+for Ask AI, what its agent has above. The command that will run is below, with the part you are editing in color. A
+choice is saved when you leave its field, and an effort the agent does not have is not saved. Picking another agent for
+Ask AI clears the model and effort it had.
 
 mod+shift+/ shows Shortcuts the same way: every key, grouped by the keys you hold down with it, following your
 `keymap.json`. A dot marks the ones that also work in the agent panel. Type to filter by command (`table`), key (`f3`)
@@ -177,10 +184,10 @@ scroll position and undo history; on Shortcuts it clears the filter first. Press
 back, and so does opening a file or running a command that works on the text. In the agent panel, Escape still goes to
 the program running there.
 
-Each change takes effect immediately. Theme, shortcut hints (`shortcut_hints`) and the AI runner are written to
+Each change takes effect immediately. Theme, shortcut hints (`shortcut_hints`) and the agents' choices are written to
 `settings.json` in the config folder, preserving every other key; the column width and agent text size are kept with
-the session. Agent profiles, custom AI commands and actions, and the publish command are in `settings.json`, and keys
-are in `keymap.json`. Each page links to its file, and changes to the files take effect at the next start.
+the session. Custom agents, AI commands and actions, and the publish command are in `settings.json`, and keys are in
+`keymap.json`. Each page links to its file, and changes to the files take effect at the next start.
 
 ## Changing keys
 
@@ -226,6 +233,7 @@ returns to it.
 
 There are no built-in actions. Ones you add under `ai` in `settings.json` are in the palette as "AI: …".
 
-The first of `claude -p`, `codex exec` and `opencode run` found on PATH does the work. The `ai` section of
-`settings.json` can pick another (so can the settings, mod+,), add commands of your own, and add actions; see `src/agent/actions.rs`. The app keeps
-no keys and calls no service itself.
+The first agent found on PATH does the work, looked for in the order of `src/agent/cli.rs`: `claude -p`, `codex exec`,
+`opencode run`, `pi -p` and so on. Settings (mod+,) can pick another and give it a model and an effort. The `ai` section
+of `settings.json` holds those, and can add commands of your own and actions; see `src/agent/actions.rs`. The app keeps no
+keys and calls no service itself.
