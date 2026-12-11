@@ -57,8 +57,20 @@ Built for editing the same file alongside coding agents or external tools:
 - **Tables** — Insert tables (`Ctrl+T`), add/delete rows (`Ctrl+Enter` / `Ctrl+Shift+Backspace`), and manage columns and headers from the command palette.
 - **Standalone HTML export** — Export the current document as a self-contained HTML file with adaptive light/dark styling, GFM tables, task lists, footnotes, and preserved relative image links.
 
-### Blog Writing Mode (Hugo, Hexo, Jekyll, Zola, Astro, Eleventy, Docusaurus)
-Automatically activates when opening a folder or file inside a supported static-site generator (detected from its config file) and stays out of the way for ordinary Markdown files:
+### Blog Writing Mode
+Automatically activates when opening a folder or file inside a supported static-site generator and stays out of the way for ordinary Markdown files.
+
+| Generator | Detected by | New posts go in |
+| --- | --- | --- |
+| Hugo | `hugo.toml`/`.yaml`/`.yml`/`.json`, `config/_default/`, or an older `config.*` beside `content/` | `content/posts`, or an existing `content/post`, `blog` or `articles` |
+| Hexo | `_config.yml` with `scaffolds/`, `source/_posts/`, or `hexo` in `package.json` | `source/_drafts`, then `source/_posts` once published |
+| Jekyll | any other `_config.yml` | `_drafts`, then `_posts` once published |
+| Zola | `config.toml` with `base_url`, beside `content/` | `content/blog`, `posts` or `post` if one exists, else `content` |
+| Astro | `astro.config.*` | `src/content/blog`, or a similar existing folder |
+| Eleventy | `.eleventy.js` or `eleventy.config.*` | `posts`, or an existing folder such as `src/posts` or `blog` |
+| Docusaurus | `docusaurus.config.*` | `blog` |
+
+In a blog you get:
 - **Lossless front matter header** — Shows the front matter at the top of the page as a borderless title and compact metadata strip (Draft/Published status pill, short date, inline `#tags`, and a collapsible **Details** drawer for full date with one-click *Now*, slug, tags and categories with site-wide counts and Tab completion, description, any other keys, and *Edit as text*) in both YAML (`---`) and TOML (`+++`). Edits update only the changed lines, preserving comments, key order, and quoting style.
 - **New Post (`Ctrl+Alt+N`) & Publish Post** — Creates posts following generator conventions (Hugo/Zola page bundles, Hugo archetypes, Hexo scaffolds, Hexo/Jekyll `_drafts`). Publishing flips `draft` off, updates the date, moves `_drafts` into posts when needed, and optionally runs a configured `blog.publish` command in the agent panel.
 - **Cross-post linking (`[[` or `Ctrl+Alt+K`)** — Fuzzy-pick another post to insert generator-native links (`{{< ref ... >}}`, `@/blog/...`, `{% post_link ... %}`, `{% post_url ... %}`, or relative paths).
