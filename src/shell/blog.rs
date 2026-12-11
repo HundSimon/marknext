@@ -306,16 +306,10 @@ impl Ctx {
                 self.refresh();
                 return;
             }
-            let moved = target.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::rename(&path, &target));
-            if let Err(e) = moved {
-                self.say(format!("Not moved to {}: {e}", target.display()));
+            if let Err(e) = site.move_post(&path, &target) {
+                self.say(format!("Not moved: {e}"));
                 self.refresh();
                 return;
-            }
-            // Hexo's asset folder goes with its post.
-            let (assets, moved_assets) = (path.with_extension(""), target.with_extension(""));
-            if site.asset_folders && assets.is_dir() && !moved_assets.exists() {
-                let _ = std::fs::rename(&assets, &moved_assets);
             }
             self.open_path(target.clone());
             self.index_files();

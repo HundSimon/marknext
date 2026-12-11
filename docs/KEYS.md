@@ -107,7 +107,8 @@ and Jekyll posts start in `_drafts`; the others start with `draft: true`. Hugo's
 when there is one.
 
 **Publish Post** (in the palette) sets `draft` to false and the date to now. Hexo
-and Jekyll drafts move from `_drafts` into the posts folder (Jekyll's get the date in their name). If `settings.json`
+and Jekyll drafts move from `_drafts` into the posts folder (Jekyll's get the date in their name). A Hexo
+post's asset folder moves with it; if either cannot move, both stay in `_drafts` and nothing is deployed. If `settings.json`
 has a publish command, it runs next in the agent panel, from the site's folder. `{title}`, `{file}` and `{path}` in it
 stand for the post's:
 

@@ -450,6 +450,31 @@ impl Site {
         Some(target)
     }
 
+    /// Moves the post at `from` to `to` along with its asset folder, where
+    /// the site keeps one per post. Both move or neither does, so a post
+    /// never goes out without its images.
+    pub fn move_post(&self, from: &Path, to: &Path) -> Result<(), String> {
+        let failed = |to: &Path, e: std::io::Error| format!("{}: {e}", to.display());
+        if let Some(dir) = to.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| failed(dir, e))?;
+        }
+        let (assets, moved_assets) = (from.with_extension(""), to.with_extension(""));
+        let has_assets = self.asset_folders && assets.is_dir();
+        if has_assets {
+            if moved_assets.exists() {
+                return Err(format!("the image folder {} is already there", moved_assets.display()));
+            }
+            std::fs::rename(&assets, &moved_assets).map_err(|e| failed(&moved_assets, e))?;
+        }
+        std::fs::rename(from, to).map_err(|e| {
+            let mut message = failed(to, e);
+            if has_assets && let Err(e) = std::fs::rename(&moved_assets, &assets) {
+                message.push_str(&format!("; its images are left in {}: {e}", moved_assets.display()));
+            }
+            message
+        })
+    }
+
     /// The shortcodes (or tags) a post can use: the generator's own and
     /// the site's and its themes'.
     pub fn shortcodes(&self) -> Vec<Shortcode> {
@@ -832,6 +857,21 @@ mod tests {
         assert_eq!(text, "---\ntitle: Hi\ndate: 2026-12-09 14:30:00 +0800\ntags: []\n---\n\n");
         assert_eq!(jekyll.published_path(&path, &now), Some(dir.0.join("_posts/2026-12-09-hi.md")));
         assert_eq!(Site::at(Kind::Docusaurus, &dir.0).new_post("Hi", None, false, &now).0, dir.0.join("blog/2026-12-09-hi.md"));
+    }
+
+    #[test]
+    fn a_post_and_its_images_move_together_or_not_at_all() {
+        let dir = Dir::new("move", &["source/_drafts/a.md=A", "source/_drafts/a/1.png=image", "source/_drafts/gone/2.png=image"]);
+        let mut site = Site::at(Kind::Hexo, &dir.0);
+        site.asset_folders = true;
+        let (drafts, posts) = (dir.0.join("source/_drafts"), dir.0.join("source/_posts"));
+        assert_eq!(site.move_post(&drafts.join("a.md"), &posts.join("a.md")), Ok(()));
+        assert!(posts.join("a.md").is_file() && posts.join("a/1.png").is_file());
+        assert!(!drafts.join("a").exists());
+        // The post itself cannot move: its images come back.
+        assert!(site.move_post(&drafts.join("gone.md"), &posts.join("gone.md")).is_err());
+        assert!(drafts.join("gone/2.png").is_file());
+        assert!(!posts.join("gone").exists());
     }
 
     #[test]
