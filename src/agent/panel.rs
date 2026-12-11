@@ -13,7 +13,10 @@ use std::{
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 
-use super::profiles::Profile;
+use super::{
+    cli::{self, Choice, Place},
+    profiles::Profile,
+};
 use crate::{
     term::{
         emulator::Palette,
@@ -40,6 +43,9 @@ struct Tab {
 #[derive(Clone)]
 pub struct Panel {
     pub profiles: Rc<Vec<Profile>>,
+    /// The model and effort each profile starts with, by its name; at first
+    /// the ones in the profiles.
+    pub choices: Signal<Vec<(String, Choice)>>,
     tabs: Rc<RefCell<Vec<Tab>>>,
     items: Signal<Vec<Item>>,
     active: Signal<Option<u64>>,
@@ -71,7 +77,9 @@ fn palette() -> Palette {
 
 impl Panel {
     pub fn new(profiles: Vec<Profile>, text_size: f32) -> Panel {
+        let choices = profiles.iter().map(|p| (p.name.clone(), p.choice.clone())).collect();
         Panel {
+            choices: signal(choices),
             profiles: Rc::new(profiles),
             tabs: Rc::new(RefCell::new(Vec::new())),
             items: signal(Vec::new()),
@@ -84,17 +92,26 @@ impl Panel {
     }
 
     fn command(&self, profile: &Profile) -> PtyCommand {
-        let mut command = PtyCommand::new(&profile.command[0])
+        let launch = cli::launch(&profile.command, &self.choice(&profile.name).unwrap_or_else(|| profile.choice.clone()), Place::Panel);
+        let mut command = PtyCommand::new(&launch.command[0])
             .env("TERM", "xterm-256color")
             .env("COLORTERM", "truecolor")
             .env("MARKNEXT", "1");
-        for arg in &profile.command[1..] {
+        for (name, value) in &launch.env {
+            command = command.env(name, value);
+        }
+        for arg in &launch.command[1..] {
             command = command.arg(arg);
         }
         if let Some(cwd) = self.cwd.borrow().as_ref() {
             command = command.cwd(cwd);
         }
         command
+    }
+
+    /// The model and effort the profile `name` starts with.
+    pub fn choice(&self, name: &str) -> Option<Choice> {
+        self.choices.with_untracked(|all| all.iter().find(|(n, _)| n == name).map(|(_, c)| c.clone()))
     }
 
     /// Starts `profile` in a new tab and shows it.

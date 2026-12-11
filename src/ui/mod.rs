@@ -477,33 +477,6 @@ pub fn choice_word(
         .child(steady_word(label, (14.0, 20.0), (FontWeight::MEDIUM, "font-medium"), active))
 }
 
-/// A full-width choice of a `radio_group()`, filled while chosen as a chosen
-/// row of the sidebar is.
-pub fn choice_row(
-    id: impl AsRef<str>,
-    label: impl Into<SharedString>,
-    active: impl Fn() -> bool + Clone + 'static,
-    on_choose: impl Fn() + 'static,
-) -> RadioElement {
-    let (checked, fill) = (active.clone(), active);
-    radio()
-        .checked(checked)
-        .on_change(move |_: &bool| on_choose())
-        .test_id(id.as_ref())
-        .accessibility_label(Some(label.into()))
-        .flex_row()
-        .items_center()
-        .h(px(36.0))
-        .px(px(9.0))
-        .rounded(px(6.0))
-        .border_1()
-        .border_color(clear_color())
-        .bg(move || if fill() { theme().accent } else { clear_color() })
-        .hover(|s| s.bg(theme().accent))
-        .active(|s| s.opacity(0.75))
-        .focus_visible(|s| s.border_color(theme().ring))
-}
-
 /// A word that gets heavier while `active`. It keeps the heavier word's
 /// width, so a change moves nothing around it. The pressable around it is the
 /// `group()` whose hover it answers.

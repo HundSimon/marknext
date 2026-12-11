@@ -1,15 +1,21 @@
 //! The programs the agent panel can start, and how each one is told about
 //! a part of the document.
 //!
-//! The defaults are the shell, Claude Code, Codex and opencode. The
-//! `agents` list in `settings.json` adds profiles or replaces a default of
-//! the same name:
+//! The defaults are the shell and the agents of [`cli::KNOWN`]. The `agents`
+//! list in `settings.json` adds profiles, replaces a default of the same
+//! name, or only says which model and effort one uses (the Settings page
+//! writes those):
 //!
 //! ```json
-//! { "agents": [ { "name": "aider", "command": ["aider", "--no-pretty"], "reference": "/add {file}" } ] }
+//! { "agents": [
+//!     { "name": "aider", "command": ["aider", "--no-pretty"], "reference": "/add {file}" },
+//!     { "name": "Codex", "model": "gpt-6-sol", "effort": "high" }
+//! ] }
 //! ```
 
 use serde_json::Value;
+
+use super::cli::{self, Choice, Cli};
 
 /// How to start an agent and refer it to a part of the document.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,21 +26,57 @@ pub struct Profile {
     /// What "send reference" pastes: `{file}` (relative to the agent's
     /// folder), `{path}` (absolute), `{start}` and `{end}` (lines, from 1).
     pub reference: String,
-}
-
-fn profile(name: &str, command: &[&str], reference: &str) -> Profile {
-    Profile { name: name.to_owned(), command: command.iter().map(|s| (*s).to_owned()).collect(), reference: reference.to_owned() }
+    /// The model and effort it starts with.
+    pub choice: Choice,
 }
 
 /// The built-in profiles.
 pub fn defaults() -> Vec<Profile> {
-    let shell = crate::platform::default_shell();
-    vec![
-        profile("Shell", &[&shell], "{file}:{start}-{end}"),
-        profile("Claude Code", &["claude"], "@{file}#L{start}-{end} "),
-        profile("Codex", &["codex"], "{file}:{start}-{end} "),
-        profile("opencode", &["opencode"], "@{file} lines {start}-{end} "),
-    ]
+    let shell = Profile {
+        name: "Shell".to_owned(),
+        command: vec![crate::platform::default_shell()],
+        reference: "{file}:{start}-{end}".to_owned(),
+        choice: Choice::default(),
+    };
+    let known = cli::KNOWN.iter().map(|c| Profile {
+        name: c.name.to_owned(),
+        command: c.panel_command(),
+        reference: c.reference().to_owned(),
+        choice: Choice::default(),
+    });
+    std::iter::once(shell).chain(known).collect()
+}
+
+/// The keys of a choice, in an entry of `agents` and in `ai`.
+pub const CHOICE_KEYS: [&str; 2] = ["model", "effort"];
+
+/// The `model` and `effort` of `entry`, for the agent `cli` that it calls
+/// `name`, and what was wrong with them.
+pub fn read_choice(entry: &Value, cli: Option<&Cli>, name: &str) -> (Choice, Vec<String>) {
+    let mut problems = Vec::new();
+    let mut word = |key: &str| {
+        let value = entry.get(key)?;
+        match value.as_str().map(str::trim) {
+            Some("") => None,
+            Some(_) if cli.is_none() => {
+                problems.push(format!("settings.json: \"{key}\" does nothing for {name}; put it in its \"command\""));
+                None
+            }
+            Some(word) => Some(word.to_owned()),
+            None => {
+                problems.push(format!("settings.json: the \"{key}\" of {name} should be text, not {value}"));
+                None
+            }
+        }
+    };
+    let [model, effort] = CHOICE_KEYS.map(&mut word);
+    let effort = effort.filter(|effort| {
+        let wrong = cli.filter(|c| !c.takes_effort(effort)).map(|c| format!("settings.json: {}", c.no_such_effort(effort)));
+        let fine = wrong.is_none();
+        problems.extend(wrong);
+        fine
+    });
+    (Choice { model, effort }, problems)
 }
 
 /// The defaults with `settings`' `agents` over them. Problems are
@@ -53,16 +95,34 @@ pub fn load(settings: Option<&Value>) -> (Vec<Profile>, Vec<String>) {
             .and_then(Value::as_array)
             .map(|c| c.iter().filter_map(Value::as_str).map(str::to_owned).collect())
             .filter(|c: &Vec<String>| !c.is_empty());
-        let (Some(name), Some(command)) = (name, command) else {
-            problems.push(format!("settings.json: agent {i} needs \"name\" and a non-empty \"command\" list"));
-            continue;
+        let known = name.and_then(|name| profiles.iter().position(|p| p.name == name));
+        let at = match (name, command, known) {
+            (Some(name), Some(command), known) => {
+                let reference = entry.get("reference").and_then(Value::as_str).unwrap_or("{file}:{start}-{end} ").to_owned();
+                let choice = known.map(|at| profiles[at].choice.clone()).unwrap_or_default();
+                let new = Profile { name: name.to_owned(), command, reference, choice };
+                match known {
+                    Some(at) => {
+                        profiles[at] = new;
+                        at
+                    }
+                    None => {
+                        profiles.push(new);
+                        profiles.len() - 1
+                    }
+                }
+            }
+            // Only a model or an effort for one there is already.
+            (Some(_), None, Some(at)) if entry.get("command").is_none() && CHOICE_KEYS.iter().any(|k| entry.get(k).is_some()) => at,
+            _ => {
+                problems.push(format!("settings.json: agent {i} needs \"name\" and a non-empty \"command\" list"));
+                continue;
+            }
         };
-        let reference = entry.get("reference").and_then(Value::as_str).unwrap_or("{file}:{start}-{end} ").to_owned();
-        let new = Profile { name: name.to_owned(), command, reference };
-        match profiles.iter_mut().find(|p| p.name == new.name) {
-            Some(existing) => *existing = new,
-            None => profiles.push(new),
-        }
+        let cli = Cli::of(&profiles[at].command);
+        let (choice, wrong) = read_choice(entry, cli, &profiles[at].name);
+        profiles[at].choice = choice.or(&profiles[at].choice);
+        problems.extend(wrong);
     }
     (profiles, problems)
 }
@@ -103,7 +163,30 @@ mod tests {
         assert_eq!(codex.command, ["codex", "--full-auto"]);
         let aider = profiles.last().unwrap();
         assert_eq!(aider.reference_to("notes/a.md", "/w/notes/a.md", 3, 9), "/add notes/a.md");
-        assert_eq!(profiles.len(), 5);
+        assert_eq!(profiles.len(), defaults().len() + 1);
+    }
+
+    #[test]
+    fn an_agent_can_have_a_model_and_an_effort() {
+        let settings = serde_json::json!({ "agents": [
+            { "name": "Codex", "model": "gpt-6-sol", "effort": "high" },
+            { "name": "pi", "effort": "hgih" },
+            { "name": "my claude", "command": ["claude", "--verbose"], "model": "opus" },
+            { "name": "aider", "command": ["aider"], "model": "x" },
+            { "name": "nobody", "model": "x" },
+            { "name": "Amp", "model": 5 }
+        ] });
+        let (profiles, problems) = load(Some(&settings));
+        let of = |name: &str| profiles.iter().find(|p| p.name == name).unwrap();
+        assert_eq!(of("Codex").command, ["codex"], "the command stays");
+        assert_eq!(of("Codex").choice, Choice { model: Some("gpt-6-sol".into()), effort: Some("high".into()) });
+        assert_eq!(of("my claude").choice.model.as_deref(), Some("opus"));
+        for name in ["pi", "aider", "Amp"] {
+            assert_eq!(of(name).choice, Choice::default(), "{name}");
+        }
+        assert_eq!(problems.len(), 4, "{problems:?}");
+        assert!(problems[0].contains("pi has no effort called “hgih”"), "{problems:?}");
+        assert!(problems[1].contains("aider"), "{problems:?}");
     }
 
     #[test]

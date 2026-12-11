@@ -1,6 +1,7 @@
 //! Milestone 0 spike: how CLI agents render in nsh's built-in emulator.
 //!
-//! Starts each installed agent in an empty folder on our PTY, sends no
+//! Starts each installed agent in an empty folder on our PTY, as the agent
+//! panel would with the first model it lists and its first effort, sends no
 //! input (only the emulator's answers to queries), and after a few seconds
 //! prints which terminal features it asked for and the screen nsh's
 //! `VtEmulator` shows. Run by hand:
@@ -17,7 +18,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use nsh_app_marknext::term::pty::{self, PtyCommand, PtySize};
+use nsh_app_marknext::{
+    agent::cli::{self, Choice, Cli, Place},
+    term::pty::{self, PtyCommand, PtySize},
+};
 use nsh_base::{TerminalEmulator, TerminalEmulatorEvent, TerminalSize, VtEmulator};
 
 use crate::TempDir;
@@ -96,13 +100,24 @@ fn on_path(program: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn run(program: &str) {
+fn run(agent: &'static Cli) {
+    let command = agent.panel_command();
+    let program = command[0].as_str();
+    let model = agent.known_models().into_iter().next().or_else(|| agent.list_models(&command).into_iter().next());
+    let choice = Choice { model, effort: agent.efforts.first().map(|e| (*e).to_owned()) };
+    let launch = cli::launch(&command, &choice, Place::Panel);
     let size = PtySize { cols: 100, rows: 30 };
     let dir = TempDir::new(&format!("agent-spike-{program}"));
-    let command = PtyCommand::new(program)
+    let mut command = PtyCommand::new(&launch.command[0])
         .env("TERM", "xterm-256color")
         .env("COLORTERM", "truecolor")
         .cwd(dir.path());
+    for arg in &launch.command[1..] {
+        command = command.arg(arg);
+    }
+    for (name, value) in &launch.env {
+        command = command.env(name, value);
+    }
     let (master, mut child) = pty::spawn(&command, size).unwrap();
     let mut reader = master.reader().unwrap();
     let mut writer = master.writer().unwrap();
@@ -140,6 +155,7 @@ fn run(program: &str) {
     drop(master);
 
     println!("\n================ {program} ================");
+    println!("started as {:?} with {:?}", launch.command, launch.env);
     println!("first output after {first_output:?}; {total} bytes in {chunks} chunks");
     println!("private modes: {:?}", requests.private_modes);
     println!("extended CSI: {:?}", requests.extended);
@@ -156,11 +172,11 @@ fn run(program: &str) {
 #[test]
 #[ignore = "starts the CLI agents installed on this machine"]
 fn agents_in_the_built_in_emulator() {
-    for program in ["claude", "codex", "opencode"] {
-        if on_path(program) {
-            run(program);
+    for agent in cli::KNOWN {
+        if on_path(&agent.panel_command()[0]) {
+            run(agent);
         } else {
-            println!("{program}: not on PATH");
+            println!("{}: not on PATH", agent.name);
         }
     }
 }

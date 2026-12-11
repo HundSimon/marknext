@@ -1,34 +1,38 @@
 //! The Settings page (`Ctrl+,` / `Cmd+,`), which shows in the document's place.
 //!
-//! Changes apply immediately. Appearance and the AI runner are written into
-//! `settings.json` (preserving every other key); text column width and agent
-//! terminal text size are kept in the session. Agent profiles, custom AI
-//! runners/actions and the blog's publish command live in `settings.json`,
-//! which the link under the page's title opens.
+//! Changes apply immediately. Appearance and the agents' choices
+//! ([`agents`]) are written into `settings.json` (preserving every other
+//! key); text column width and agent terminal text size are kept in the
+//! session. Custom agents, AI runners and actions and the blog's publish
+//! command live in `settings.json`, which the link under the page's title
+//! opens.
 
 use nsh_base::{button, radio_group, theme};
 use nsh_core::{geometry::Axis, platform::Appearance, prelude::*};
 use serde_json::Value;
 
-use super::Ctx;
+use super::{Ctx, agents};
 use crate::{settings, ui};
 
 /// The labels' column; the controls line up after it.
 const LABEL_WIDTH: f32 = 180.0;
 /// Below this text width a row's controls go under its label.
 const NARROW: f32 = 500.0;
-/// A chosen row's fill reaches this far past its text.
-const ROW_INSET: f32 = 10.0;
 
 impl Ctx {
     /// Writes `key` of `settings.json`, or takes it out; says why it could
     /// not.
-    fn write_setting(&self, key: &[&str], value: Option<Value>) -> bool {
+    pub(super) fn write_setting(&self, key: &[&str], value: Option<Value>) -> bool {
+        self.write_settings_file(|file| settings::write_setting(file, key, value))
+    }
+
+    /// Changes `settings.json` with `write`; says why it could not.
+    pub(super) fn write_settings_file(&self, write: impl FnOnce(&std::path::Path) -> Result<(), String>) -> bool {
         let Some(dir) = &self.config_dir else {
             self.say("Not saved: there is no config folder (neither the home folder nor XDG_CONFIG_HOME is set)");
             return false;
         };
-        match settings::write_setting(&dir.join(settings::SETTINGS_FILE), key, value) {
+        match write(&dir.join(settings::SETTINGS_FILE)) {
             Ok(()) => true,
             Err(e) => {
                 self.say(format!("Not saved: {e}"));
@@ -66,21 +70,6 @@ impl Ctx {
         self.set_shortcut_hints(!self.shortcut_hints.get_untracked());
     }
 
-    /// Makes AI actions use the runner `name`, or the first installed one.
-    pub(super) fn set_ai_runner(&self, name: Option<String>) {
-        if self.ai_runner.get_untracked() == name {
-            return;
-        }
-        self.ai.config.borrow_mut().chosen = name.clone();
-        self.ai_runner.set(name.clone());
-        if self.write_setting(&["ai", "use"], name.clone().map(Value::from)) {
-            match name {
-                Some(name) => self.say(format!("AI actions run with {name}")),
-                None => self.say("AI actions run with the first AI command installed"),
-            }
-        }
-    }
-
     /// Opens `settings.json` or `keymap.json` in the system's editor,
     /// making it first when there is none.
     pub(super) fn edit_config_file(&self, name: &str, empty: &str) {
@@ -102,7 +91,7 @@ impl Ctx {
 }
 
 /// A row's label, on a line of its own when the page is narrow.
-fn label(title: &'static str, narrow: Memo<bool>) -> View {
+pub(super) fn label(title: &'static str, narrow: Memo<bool>) -> View {
     view()
         .flex_shrink_0()
         .w(move || if narrow.get() { Length::from(relative(1.0)) } else { Length::from(px(LABEL_WIDTH)) })
@@ -110,7 +99,7 @@ fn label(title: &'static str, narrow: Memo<bool>) -> View {
 }
 
 /// Text at the page's reading size.
-fn body_text(content: impl IntoReactive<SharedString>) -> Text {
+pub(super) fn body_text(content: impl IntoReactive<SharedString>) -> Text {
     text(content).text_size(Points(14.0)).line_height(px(20.0))
 }
 
@@ -191,75 +180,6 @@ fn stepper(
             ),
         )
         .child(sign("+", format!("settings:{id}:more"), more_label, Box::new(move || value() >= max), Box::new(move || more(1.0))))
-}
-
-/// What an AI runner's second column says.
-#[derive(Clone, PartialEq)]
-enum About {
-    Says(String),
-    Runs(String),
-}
-
-/// The program AI actions run, one per row; the chosen row is filled.
-fn runners(ctx: &Ctx, narrow: Memo<bool>) -> AnyElement {
-    let chosen = ctx.ai_runner;
-    let available = ctx.runner_available;
-    let ctx = ctx.clone();
-    dynamic(move || {
-        let found = available.get();
-        let first = found.iter().find(|(_, installed)| *installed).map(|(name, _)| name.clone());
-        let auto = match &first {
-            Some(name) => format!("Uses {name}"),
-            None => "No supported CLI found on PATH".to_owned(),
-        };
-        let mut rows: Vec<(Option<String>, bool, About)> = vec![(None, first.is_some(), About::Says(auto))];
-        for (name, installed) in found {
-            let about = if installed {
-                let config = ctx.ai.config.borrow();
-                About::Runs(config.runners.iter().find(|r| r.name == name).map(|r| r.command.join(" ")).unwrap_or_default())
-            } else {
-                About::Says("Not installed".to_owned())
-            };
-            rows.push((Some(name), installed, about));
-        }
-        let mut group = radio_group().axis(Some(Axis::Vertical)).accessibility_label("Ask AI with").w_full();
-        for (name, installed, about) in rows {
-            let (mine, set_to, ctx) = (name.clone(), name.clone(), ctx.clone());
-            let on = move || chosen.with(|c| *c == mine);
-            let shown = name.clone().unwrap_or_else(|| "Automatic".to_owned());
-            let id = format!("settings:runner:{}", name.as_deref().unwrap_or("auto"));
-            let (about, mono) = match about {
-                About::Says(text) => (text, false),
-                About::Runs(text) => (text, true),
-            };
-            let says = format!("{shown}, {about}");
-            group = group.child(
-                ui::choice_row(id, says, on.clone(), move || ctx.set_ai_runner(set_to.clone()))
-                    .child(
-                        view().flex_shrink_0().w(move || px(if narrow.get() { 112.0 } else { 130.0 })).child(
-                            body_text(shown)
-                                .truncate()
-                                .app_class({
-                                    let on = on.clone();
-                                    move || SharedString::from(if on() { "font-medium" } else { "font-normal" })
-                                })
-                                .text_color(move || if installed || on() { theme().foreground } else { theme().muted_foreground }),
-                        ),
-                    )
-                    .child(
-                        text(about)
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .text_size(Points(12.0))
-                            .line_height(px(18.0))
-                            .app_class(if mono { "font-mono" } else { "" })
-                            .truncate()
-                            .text_color(move || theme().muted_foreground),
-                    ),
-            );
-        }
-        group
-    })
 }
 
 /// A line that only tells: the blog's folder, its publish command.
@@ -400,20 +320,7 @@ pub(super) fn settings_page(ctx: &Ctx, width: Signal<f32>) -> AnyElement {
         ))
         .child(row("Shortcut hints", narrow, Some(words("Shortcut hints", hint_words)), None))
         .child(line())
-        .child(
-            view()
-                .flex_row()
-                .style_when(move || narrow.get(), |s| s.flex_col())
-                .child(label("Ask AI with", narrow).h(px(36.0)).justify_center())
-                .child(
-                    view()
-                        .min_w(px(0.0))
-                        .ml(px(-ROW_INSET))
-                        .style_when(move || !narrow.get(), |s| s.flex_1())
-                        .style_when(move || narrow.get(), |s| s.mr(px(-ROW_INSET)))
-                        .child(runners(ctx, narrow)),
-                ),
-        )
+        .child(agents::section(ctx, narrow))
         .child(blog)
         .into_element()
 }

@@ -10,6 +10,7 @@ use std::{
     time::Duration,
 };
 
+mod agents;
 mod ask;
 mod blog;
 mod page;
@@ -36,6 +37,7 @@ use page::Page;
 use crate::{
     agent::{
         actions,
+        cli::Choice,
         panel::Panel,
         profiles,
     },
@@ -226,6 +228,10 @@ struct Ctx {
     appearance: Signal<Appearance>,
     /// The runner AI actions use, by name; `None` is the first installed.
     ai_runner: Signal<Option<String>>,
+    /// The model and effort for AI actions, over the agent's own.
+    ai_choice: Signal<Choice>,
+    /// The models each agent's program has, by the program, once asked for.
+    agent_models: Signal<Vec<(String, Vec<String>)>>,
     /// Cached names of agent profiles currently available on PATH.
     agent_available: Signal<Vec<String>>,
     /// Cached `(name, installed)` status of configured AI runners.
@@ -1538,6 +1544,8 @@ pub fn shell() -> impl IntoElement {
         shortcut_hints: signal(shortcut_hints),
         appearance: signal(appearance),
         ai_runner: signal(ai_config.chosen.clone()),
+        ai_choice: signal(ai_config.choice.clone()),
+        agent_models: signal(Vec::new()),
         agent_available: signal(initial_agents),
         runner_available: signal(initial_runners),
         site: signal(None),

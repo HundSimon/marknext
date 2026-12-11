@@ -208,11 +208,11 @@ fn both_pages_fit_a_small_window() {
     app.wait_for("Reading width").unwrap();
     app.settle();
     assert!(inside(&app, "id:page:body").size.height.0 >= 150.0);
-    for id in ["page:back", "settings:edit-settings", "settings:appearance:dark", "settings:column:preset:1000", "settings:column:more", "settings:agent-text:more", "settings:runner:auto"] {
+    for id in ["page:back", "settings:edit-settings", "settings:appearance:dark", "settings:column:preset:1000", "settings:column:more", "settings:agent-text:more", "settings:ask:agent"] {
         inside(&app, &format!("id:{id}"));
     }
-    // Nothing lies over the runners: the page is tall enough for the last.
-    let (last, page) = (inside(&app, "id:settings:runner:Fake"), inside(&app, "id:settings"));
+    // Nothing lies over the agents: the page is tall enough for the command.
+    let (last, page) = (inside(&app, "id:settings:command:about"), inside(&app, "id:settings"));
     assert!(last.origin.y.0 + last.size.height.0 + 40.0 <= page.origin.y.0 + page.size.height.0 + 0.5, "{last:?} {page:?}");
 
     app.press("id:page:shortcuts").unwrap();

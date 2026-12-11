@@ -3,10 +3,11 @@
 //!
 //! A runner is a command that reads a prompt and prints Markdown. Where an
 //! argument holds `{prompt}` the prompt goes there; otherwise it is written
-//! to the program's standard input. The defaults are Claude Code
-//! (`claude -p`), Codex (`codex exec`) and opencode (`opencode run`); the
-//! first one installed is used. `settings.json` can add runners, pick one, and
-//! add actions: requests kept under a name, in the command palette:
+//! to the program's standard input. The defaults are the agents of
+//! [`cli::KNOWN`] (`claude -p`, `codex exec`, …); the first one installed is
+//! used. `settings.json` can add runners, pick one, give it a `model` and an
+//! `effort` (else it has the ones its agent has in the panel), and add
+//! actions: requests kept under a name, in the command palette:
 //!
 //! ```json
 //! { "ai": {
@@ -30,6 +31,10 @@ use std::{
 use nsh_core::{element::Spawned, prelude::*};
 use serde_json::Value;
 
+use super::{
+    cli::{self, Choice, Cli, Launch, Place},
+    profiles::read_choice,
+};
 use crate::term::pty;
 
 /// Where a reply goes.
@@ -56,12 +61,7 @@ pub struct Runner {
 }
 
 pub fn default_runners() -> Vec<Runner> {
-    let runner = |name: &str, command: &[&str]| Runner { name: name.to_owned(), command: command.iter().map(|s| (*s).to_owned()).collect() };
-    vec![
-        runner("Claude Code", &["claude", "-p"]),
-        runner("Codex", &["codex", "exec", "--skip-git-repo-check", "--color", "never"]),
-        runner("opencode", &["opencode", "run", "{prompt}"]),
-    ]
+    cli::KNOWN.iter().map(|c| Runner { name: c.name.to_owned(), command: c.ask_command() }).collect()
 }
 
 /// What `settings.json` says about AI actions.
@@ -71,12 +71,14 @@ pub struct Config {
     pub runners: Vec<Runner>,
     /// The runner's name from `use`.
     pub chosen: Option<String>,
+    /// The model and effort for asking, over the agent's own.
+    pub choice: Choice,
 }
 
 /// The defaults with `settings`' `ai` over them. Problems are returned and
 /// skipped.
 pub fn load(settings: Option<&Value>) -> (Config, Vec<String>) {
-    let mut config = Config { actions: Vec::new(), runners: default_runners(), chosen: None };
+    let mut config = Config { actions: Vec::new(), runners: default_runners(), chosen: None, choice: Choice::default() };
     let mut problems = Vec::new();
     let Some(ai) = settings.and_then(|s| s.get("ai")) else { return (config, problems) };
     config.chosen = ai.get("use").and_then(Value::as_str).map(str::to_owned);
@@ -119,6 +121,10 @@ pub fn load(settings: Option<&Value>) -> (Config, Vec<String>) {
         && !config.runners.iter().any(|r| &r.name == chosen)
     {
         problems.push(format!("settings.json: ai \"use\" names no runner: {chosen}"));
+    } else if let Some(runner) = config.runner().cloned() {
+        let (choice, wrong) = read_choice(ai, Cli::of(&runner.command), &runner.name);
+        config.choice = choice;
+        problems.extend(wrong);
     }
     (config, problems)
 }
@@ -126,6 +132,11 @@ pub fn load(settings: Option<&Value>) -> (Config, Vec<String>) {
 impl Runner {
     pub fn available(&self) -> bool {
         crate::platform::which(&self.command[0]).is_some()
+    }
+
+    /// Its command with `choice` in it.
+    pub fn launch(&self, choice: &Choice) -> Launch {
+        cli::launch(&self.command, choice, Place::Ask)
     }
 }
 
@@ -228,18 +239,18 @@ async fn pump(reader: impl Read + Send + 'static, output: &impl Fn(&[u8])) {
 }
 
 impl Run {
-    /// Starts `runner` on `prompt` in `cwd`. Call it under an owner that
+    /// Starts `launch` on `prompt` in `cwd`. Call it under an owner that
     /// outlives the run.
-    pub fn start(runner: &Runner, prompt: String, cwd: Option<PathBuf>) -> Run {
+    pub fn start(launch: &Launch, prompt: String, cwd: Option<PathBuf>) -> Run {
         let run = Run {
             output: signal(String::new()),
             state: signal(RunState::Running),
             pid: Rc::new(Cell::new(None)),
             stopped: Rc::new(Cell::new(false)),
         };
-        let (args, to_stdin) = arguments(&runner.command, &prompt);
+        let (args, to_stdin) = arguments(&launch.command, &prompt);
         // Found as the agent panel finds it (`claude.cmd` on Windows).
-        let program = crate::platform::which(&runner.command[0]).map_or_else(|| runner.command[0].clone().into(), PathBuf::into_os_string);
+        let program = crate::platform::which(&launch.command[0]).map_or_else(|| launch.command[0].clone().into(), PathBuf::into_os_string);
         let mut command = crate::platform::command(program);
         command
             .args(args)
@@ -247,7 +258,8 @@ impl Run {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .env("NO_COLOR", "1")
-            .env("MARKNEXT", "1");
+            .env("MARKNEXT", "1")
+            .envs(launch.env.iter().map(|(k, v)| (k, v)));
         // Its own group, so stopping it stops what it started.
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
@@ -257,7 +269,7 @@ impl Run {
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(e) => {
-                run.state.set(RunState::Failed(format!("could not be started ({}): {e}", runner.command[0])));
+                run.state.set(RunState::Failed(format!("could not be started ({}): {e}", launch.command[0])));
                 return run;
             }
         };
@@ -396,6 +408,21 @@ mod tests {
         assert_eq!(config.runner().unwrap().command, ["sh", "-c", "cat"]);
         assert_eq!(config.actions.len(), 1, "there are no actions but the user's");
         assert_eq!(config.actions[0].name, "Formal");
+    }
+
+    #[test]
+    fn asking_can_have_a_model_and_an_effort_of_its_own() {
+        let ai = |ai: Value| load(Some(&serde_json::json!({ "ai": ai })));
+        let (config, problems) = ai(serde_json::json!({ "use": "Codex", "model": "gpt-6-luna", "effort": "low" }));
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(config.choice, Choice { model: Some("gpt-6-luna".into()), effort: Some("low".into()) });
+        assert_eq!(config.runner().unwrap().launch(&config.choice).command[..4], ["codex", "exec", "-m", "gpt-6-luna"]);
+        let (config, problems) = ai(serde_json::json!({ "use": "Codex", "effort": "loud" }));
+        assert_eq!(config.choice, Choice::default());
+        assert!(problems[0].contains("Codex has no effort called “loud”"), "{problems:?}");
+        let (config, problems) =
+            ai(serde_json::json!({ "use": "mine", "model": "x", "runners": [ { "name": "mine", "command": ["cat"] } ] }));
+        assert_eq!((config.choice, problems.len()), (Choice::default(), 1));
     }
 
     #[test]
