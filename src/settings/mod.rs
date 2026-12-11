@@ -349,7 +349,7 @@ mod tests {
         let on = serde_json::json!({ "shortcut_hints": true });
         assert_eq!(shortcut_hints(Some(&on)), (true, None));
         let bad = serde_json::json!({ "shortcut_hints": "no" });
-        assert_eq!(shortcut_hints(Some(&bad)).0, true);
+        assert!(shortcut_hints(Some(&bad)).0);
         assert!(shortcut_hints(Some(&bad)).1.is_some());
     }
 

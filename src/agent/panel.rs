@@ -299,7 +299,7 @@ impl Panel {
                     .child(view().flex_row().items_center().flex_1().min_w(px(0.0)).child(tab_bar))
                     .child(
                         view().px_1().child(
-                            ui::quiet_button("+", "agent-tab-new", "New agent tab", || false, move || new_tab())
+                            ui::quiet_button("+", "agent-tab-new", "New agent tab", || false, new_tab)
                                 .tooltip(ui::shortcut_tooltip("New agent tab", new_key, shortcut_hints)),
                         ),
                     )

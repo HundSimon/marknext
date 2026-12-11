@@ -1114,10 +1114,11 @@ impl Ctx {
             if ctx.document.path().is_none() {
                 // Untitled text goes to the draft until it gets a file.
                 ctx.draft.save(&ctx.document.markdown());
-            } else if ctx.document.is_dirty() && !ctx.conflict.get_untracked() {
-                if let Err(e) = ctx.document.save() {
-                    ctx.say(e);
-                }
+            } else if ctx.document.is_dirty()
+                && !ctx.conflict.get_untracked()
+                && let Err(e) = ctx.document.save()
+            {
+                ctx.say(e);
             }
             ctx.refresh();
         });
@@ -1746,7 +1747,6 @@ pub fn shell() -> impl IntoElement {
             let mode = ctx.palette.get_untracked().unwrap_or(PaletteMode::Commands);
             let command_items = {
                 let bindings = bindings.clone();
-                let agent_items = agent_items.clone();
                 let actions = ctx.ai.config.borrow().actions.clone();
                 move || {
                     COMMANDS
@@ -1769,10 +1769,7 @@ pub fn shell() -> impl IntoElement {
                         .collect::<Vec<_>>()
                 }
             };
-            let agents_only = {
-                let agent_items = agent_items.clone();
-                move || agent_items("", "Start in a new tab")
-            };
+            let agents_only = move || agent_items("", "Start in a new tab");
             let shortcodes_items = if mode == PaletteMode::Shortcodes { ctx.blog_items(mode) } else { Vec::new() };
             let placeholder = match mode {
                 PaletteMode::Commands => "Type a command",

@@ -159,7 +159,7 @@ fn shortcut_hints_setting_toggles_visual_hints_and_persists() {
     assert_eq!(settings_in(&config)["shortcut_hints"], false);
 
     // The way back loses its keycap and keeps its words.
-    assert!(!app.screen().texts().iter().any(|t| *t == "Esc"), "{:?}", app.screen().texts());
+    assert!(!app.screen().texts().contains(&"Esc"), "{:?}", app.screen().texts());
     assert!(shows(&app, "Back to note.md"), "{:?}", app.screen().texts());
     app.press_key("escape").unwrap();
     app.wait_for_gone("Back to note.md", Duration::from_secs(2)).unwrap();
@@ -168,7 +168,7 @@ fn shortcut_hints_setting_toggles_visual_hints_and_persists() {
     app.press_key("ctrl+shift+p").unwrap();
     app.wait_for("Show All Commands").unwrap();
     assert_eq!(app.screen().count("id:palette-footer"), Ok(0));
-    assert!(!app.screen().texts().iter().any(|t| *t == "Ctrl"), "{:?}", app.screen().texts());
+    assert!(!app.screen().texts().contains(&"Ctrl"), "{:?}", app.screen().texts());
     app.press_key("escape").unwrap();
     app.wait_for_gone("Show All Commands", Duration::from_secs(2)).unwrap();
 
@@ -185,7 +185,7 @@ fn shortcut_hints_setting_toggles_visual_hints_and_persists() {
     app.press_key("ctrl+shift+p").unwrap();
     app.wait_for("Show All Commands").unwrap();
     assert_eq!(app.screen().count("id:palette-footer"), Ok(1));
-    assert!(app.screen().texts().iter().any(|t| *t == "Ctrl"), "{:?}", app.screen().texts());
+    assert!(app.screen().texts().contains(&"Ctrl"), "{:?}", app.screen().texts());
     drop(app);
 
     // Starting with `"shortcut_hints": false` loads hidden from the first frame.
@@ -196,5 +196,5 @@ fn shortcut_hints_setting_toggles_visual_hints_and_persists() {
     app.press_key("ctrl+shift+p").unwrap();
     app.wait_for("Show All Commands").unwrap();
     assert_eq!(app.screen().count("id:palette-footer"), Ok(0));
-    assert!(!app.screen().texts().iter().any(|t| *t == "Ctrl"), "{:?}", app.screen().texts());
+    assert!(!app.screen().texts().contains(&"Ctrl"), "{:?}", app.screen().texts());
 }
