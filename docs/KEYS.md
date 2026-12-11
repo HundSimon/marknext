@@ -77,6 +77,40 @@ The other table commands (add a column, delete a column or the table, toggle the
 "Table:". The status line's right end shows the Markdown around the caret, such as `> Quote · ## Heading 2 · **Bold**`,
 so the syntax stays visible while the text shows formatted.
 
+## Right-click menus
+
+Each menu shows the keys of the commands in it, unless shortcut hints are off in Settings. Shift+F10 opens the menu of
+whatever has the focus: at the caret in the document, or on the selected row in the sidebar.
+
+| Right-click on | What the menu has |
+|---|---|
+| Selected text | Cut, copy, paste, a Format submenu, Ask AI, and Send to Agent |
+| Text with nothing selected | Paste, Select All and Ask AI, where you clicked |
+| A link | Open, copy or remove the link. A Markdown file it goes to opens here, anything else in the system's app |
+| A table cell | A Table submenu to add and delete rows and columns |
+| An image | Copy the image, show it in its folder, or take it out of the document |
+| A file | New file beside it, rename, copy its path, show it in its folder, send a reference to the agent, move it to the trash |
+| A folder | New file in it, copy its path, show it in the file manager |
+| The empty part of the files | New File and Open Folder |
+| A post | Mark it as a draft or as ready, copy a link to it, and the file's own menu |
+| An agent tab | Close it, close the others, or open a new one |
+
+In source mode the menu has cut, copy, paste and Select All.
+
+A file is renamed in its row: Enter takes the new name, Escape keeps the old one, and `.md` is added when you leave it
+out. Links to the file in other documents are not changed, and a renamed post may get a new web address. For Hexo and
+Jekyll, where drafts are a folder, use Publish Post instead of the draft mark.
+
+These keys work while the file tree has the focus:
+
+| Key | Command |
+|---|---|
+| f2 | Rename the file |
+| delete | Move the file to the system's trash |
+
+From the palette, Rename File and Move File to Trash are about the file selected in the files, or the open document
+when the files are hidden.
+
 ## Images, math and export
 
 Images show from their links, and a link relative to the document is read from the document's folder. An image pasted,

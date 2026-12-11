@@ -141,6 +141,23 @@ impl Profile {
             .replace("{start}", &start.to_string())
             .replace("{end}", &end.to_string())
     }
+
+    /// The reference text for the whole of `file`, which has `lines` lines:
+    /// the same without the lines that follow the name (`@a.md ` for
+    /// `@{file}#L{start}-{end} `).
+    pub fn reference_to_file(&self, file: &str, path: &str, lines: usize) -> String {
+        let named = ["{file}", "{path}"].iter().filter_map(|n| self.reference.rfind(n).map(|at| at + n.len())).max();
+        let last = ["{start}", "{end}"].iter().filter_map(|n| self.reference.rfind(n).map(|at| at + n.len())).max();
+        let first = ["{start}", "{end}"].iter().filter_map(|n| self.reference.find(n)).min();
+        match (named, first, last) {
+            (Some(name), Some(first), Some(last)) if first >= name => {
+                let reference = format!("{}{}", &self.reference[..name], &self.reference[last..]);
+                reference.replace("{file}", file).replace("{path}", path)
+            }
+            // The lines come first, in words: all of them.
+            _ => self.reference_to(file, path, 1, lines.max(1)),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -193,5 +210,18 @@ mod tests {
     fn references_fill_in_lines() {
         let claude = defaults().into_iter().find(|p| p.name == "Claude Code").unwrap();
         assert_eq!(claude.reference_to("README.md", "/x/README.md", 4, 12), "@README.md#L4-12 ");
+    }
+
+    #[test]
+    fn a_whole_file_is_referred_to_without_lines() {
+        let of = |reference: &str| {
+            let mut profile = defaults().remove(0);
+            profile.reference = reference.to_owned();
+            profile.reference_to_file("notes/a.md", "/w/notes/a.md", 40)
+        };
+        assert_eq!(of("@{file}#L{start}-{end} "), "@notes/a.md ");
+        assert_eq!(of("{file}:{start}-{end}"), "notes/a.md");
+        assert_eq!(of("/add {path}"), "/add /w/notes/a.md");
+        assert_eq!(of("lines {start} to {end} of {file}"), "lines 1 to 40 of notes/a.md");
     }
 }

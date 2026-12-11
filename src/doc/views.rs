@@ -93,7 +93,7 @@ struct ImageView {
 
 impl NodeView for ImageView {
     fn create(&self, cx: &NodeViewCx, _: &Node) -> AnyElement {
-        let current = cx.node();
+        let (current, selected) = (cx.node(), cx.selected());
         let resolve = self.resolve.clone();
         let meta = computed(move || {
             let node = current.get();
@@ -139,6 +139,7 @@ impl NodeView for ImageView {
             .child(
                 image(move || meta.with(|m| m.2.clone()))
                     .label(move || meta.with(|m| m.1.clone()))
+                    .app_class(move || SharedString::from(if selected.get() { "ring-2 ring-ring" } else { "" }))
                     .w(move || px(size().0))
                     .max_w(relative(1.0))
                     .aspect_ratio(move || size().1),

@@ -196,6 +196,11 @@ impl Panel {
         true
     }
 
+    /// The tabs, as the strip shows them.
+    pub fn ids(&self) -> Vec<u64> {
+        self.items.with_untracked(|items| items.iter().map(|i| i.id).collect())
+    }
+
     fn session(&self, id: u64) -> Option<Session> {
         self.tabs.borrow().iter().find(|t| t.id == id).map(|t| t.session.clone())
     }
@@ -207,6 +212,7 @@ impl Panel {
         close_tab_key: Option<String>,
         on_new_tab: impl Fn() + Clone + 'static,
         on_empty: impl Fn() + Clone + 'static,
+        with_menu: impl Fn(u64, View) -> AnyElement + Clone + 'static,
     ) -> impl IntoElement {
         let active = self.active;
         // Keep open terminals' OSC 10/11/12 color replies synced with live
@@ -231,6 +237,7 @@ impl Panel {
                 let panel = panel.clone();
                 let on_empty = on_empty.clone();
                 let close_tab_key = close_tab_key.clone();
+                let with_menu = with_menu.clone();
                 let tab_bar = each(
                     panel.items,
                     |item: &Item| item.id,
@@ -247,7 +254,7 @@ impl Panel {
                         let shown = move || active.get() == Some(id);
                         let (select_panel, close_panel, on_empty) = (panel.clone(), panel.clone(), on_empty.clone());
                         let close_key = close_tab_key.clone();
-                        view()
+                        let tab = view()
                             .flex_row()
                             .items_center()
                             .min_w(px(0.0))
@@ -303,7 +310,8 @@ impl Panel {
                                         }
                                     })
                                     .child(text("×").text_xs().text_color(move || theme().muted_foreground)),
-                            )
+                            );
+                        with_menu(id, tab)
                     },
                 );
                 let new_tab = on_new_tab.clone();

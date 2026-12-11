@@ -566,6 +566,10 @@ fn small_text(content: impl IntoReactive<SharedString>) -> Text {
         .group_hover(|s| s.text_color(move || theme().foreground))
 }
 
+/// The rows of the sidebar's lists. Their content has the height and the
+/// side padding, so that all of a row takes a right click.
+pub const TREE_ROW: &str = "group rounded-md hover:bg-(--sidebar-hover) selected:bg-(--sidebar-active) focus-visible:ring-1 focus-visible:ring-ring";
+
 /// A subtle 1px horizontal separator.
 pub fn hairline() -> View {
     view().w_full().h(px(1.0)).bg(move || theme().border)

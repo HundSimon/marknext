@@ -13,12 +13,14 @@ use std::{
 mod agents;
 mod ask;
 mod blog;
+mod files;
+mod menus;
 mod page;
 mod preferences;
 mod shortcuts;
 
 use nsh_base::{
-    CommandEntry, CommandItem, EditorApi, TreeApi, TreeEntry, TreeItem, command, diff_view, dialog, editor, input,
+    CommandEntry, CommandItem, EditorApi, EditorContextMenuEvent, TreeApi, TreeEntry, TreeItem, command, diff_view, dialog, editor, input,
     h_resizable, resizable_panel,
     rich_editor::view::{RichEditorChange, RichEditorEvent, RichEditorPastedFiles, RichEditorSelection, rich_editor},
     theme, tree,
@@ -203,6 +205,9 @@ struct Ctx {
     tree_selected: Signal<Option<SharedString>>,
     /// The posts list's selected row (`post:<absolute-path>`).
     post_selected: Signal<Option<SharedString>>,
+    /// The file whose name is being typed in the tree.
+    renaming: Signal<Option<files::Renaming>>,
+    document_menu: menus::DocumentMenu,
     files_ref: ComponentRef<nsh_base::Tree>,
     outline_ref: ComponentRef<nsh_base::Tree>,
     find: FindBar,
@@ -882,11 +887,16 @@ impl Ctx {
 
     /// The document's file as the agent's folder sees it, and its full path.
     fn file_names(&self) -> Option<(String, String)> {
-        let path = std::path::absolute(self.document.path()?).ok()?;
+        Some(self.names_of(&self.document.path()?))
+    }
+
+    /// `path` as the agent's folder sees it, and in full.
+    fn names_of(&self, path: &Path) -> (String, String) {
+        let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
         let cwd = self.panel.cwd.borrow().clone();
         let relative = cwd.as_ref().and_then(|c| path.strip_prefix(c).ok()).map(crate::platform::slashed);
         let full = path.display().to_string();
-        Some((relative.unwrap_or_else(|| full.clone()), full))
+        (relative.unwrap_or_else(|| full.clone()), full)
     }
 
     /// Pastes what `make` gives for the document's excerpt into the
@@ -1011,23 +1021,31 @@ impl Ctx {
     }
 
     fn open_path(&self, path: PathBuf) {
+        if self.show_path(path) {
+            self.focus_document();
+        }
+    }
+
+    /// Opens `path` and leaves the focus where it is; whether the document
+    /// is now to have it.
+    fn show_path(&self, path: PathBuf) -> bool {
         if self.page.get_untracked().is_some() {
             // The document under the page is the one asked for: show it as
             // it was left.
             let full = std::path::absolute(&path).ok();
             if full.is_some() && full == self.document.path().and_then(|p| std::path::absolute(p).ok()) {
                 self.close_page();
-                return;
+                return false;
             }
         }
         if !self.leave_document() {
-            return;
+            return false;
         }
         self.source_mode.set(false);
         self.drop_line();
         if path.is_dir() {
             self.open_folder(path);
-            return;
+            return false;
         }
         match self.document.load(path.clone()) {
             Ok(()) => {
@@ -1045,7 +1063,7 @@ impl Ctx {
             Err(e) => self.say(e),
         }
         self.refresh();
-        self.focus_document();
+        true
     }
 
     fn open(&self) {
@@ -1252,6 +1270,16 @@ impl Ctx {
             "file::SaveAs" => self.save_as(),
             "file::QuickOpen" => self.open_palette(PaletteMode::Files),
             "file::OpenFolder" => self.open_folder_dialog(),
+            "file::Rename" => {
+                if let Some(path) = self.chosen_file() {
+                    self.rename_row(&path, false);
+                }
+            }
+            "file::Trash" => {
+                if let Some(path) = self.chosen_file() {
+                    self.trash(path);
+                }
+            }
             "go::Heading" => {
                 if self.source_mode.get_untracked() {
                     self.say("Go to Heading works in the rich text view (Toggle Source Mode)");
@@ -1532,6 +1560,8 @@ pub fn shell() -> impl IntoElement {
         collapsed: signal(Vec::new()),
         tree_selected: signal(None),
         post_selected: signal(None),
+        renaming: signal(None),
+        document_menu: menus::DocumentMenu::new(),
         files_ref: component_ref::<nsh_base::Tree>(),
         outline_ref: component_ref::<nsh_base::Tree>(),
         find: FindBar {
@@ -1631,6 +1661,9 @@ pub fn shell() -> impl IntoElement {
         let bindings = bindings.clone();
         move || {
             bind(&ctx, &bindings, Region::Document);
+            // GTK would show a menu of its own here.
+            let (ctx, options) = (ctx.clone(), KeyOptions { scope: KeyScope::App, over_focused: OverFocused::Always, ..KeyOptions::default() });
+            on_key_with("shift+f10", options, move |_| ctx.caret_menu());
             view()
         }
     };
@@ -1682,7 +1715,7 @@ pub fn shell() -> impl IntoElement {
     let source = {
         let ctx = ctx.clone();
         move || {
-            let on_change = ctx.clone();
+            let (on_change, clicked) = (ctx.clone(), ctx.clone());
             editor()
                 .default_value(SharedString::from(ctx.document.markdown()))
                 .language("markdown")
@@ -1692,6 +1725,7 @@ pub fn shell() -> impl IntoElement {
                 .on_focus(move || document_focused.set(true))
                 .on_blur(move || document_focused.set(false))
                 .on_change(move |_: &SharedString| on_change.edited())
+                .on_context_menu(move |e: &EditorContextMenuEvent| clicked.source_clicked(e))
                 .mx_3()
                 .flex_1()
                 .min_w(px(0.0))
@@ -1703,13 +1737,13 @@ pub fn shell() -> impl IntoElement {
         let on_drop = ctx.clone();
         // The session outlives the view, so the rich text view can be made
         // again after source mode with its state, history and selection.
-        view()
-            .flex_1()
+        let pane = view()
             .on_file_drop(move |dropped: &FileDropEvent| {
                 let at = dropped.page_position.and_then(|p| on_drop.document.session.pos_at_page_coords(p));
                 on_drop.bring_in_files(&dropped.uris, at);
             })
-            .child(dynamic(move || if source_mode.get() { untracked(&source) } else { untracked(&rich) }))
+            .child(dynamic(move || if source_mode.get() { untracked(&source) } else { untracked(&rich) }));
+        menus::document(&ctx, pane)
     };
 
     let panel = ctx.panel.clone();
@@ -2096,90 +2130,7 @@ pub fn shell() -> impl IntoElement {
         move || palette.get().is_some()
     };
 
-    // A tree row: indented by depth, a chevron on folders that turns when expanded.
-    let row = |entry: &TreeEntry| {
-        let chevron = if entry.folder {
-            view()
-                .w(px(12.0))
-                .items_center()
-                .justify_center()
-                .app_class("transition-transform group-aria-expanded:rotate-90")
-                .child(text("›").text_xs().text_color(move || theme().muted_foreground))
-        } else {
-            view().w(px(12.0))
-        };
-        view()
-            .flex_row()
-            .items_center()
-            .gap(px(5.0))
-            .pl(px(entry.depth as f32 * 14.0))
-            .child(chevron)
-            .child(text(entry.label.clone()).text_size(Points(13.0)).truncate())
-    };
-    let row_class = "group h-8 px-2.5 rounded-md justify-center hover:bg-(--sidebar-hover) selected:bg-(--sidebar-active) focus-visible:ring-1 focus-visible:ring-ring";
-    let files_tree = {
-        let ctx = ctx.clone();
-        move || {
-            let (files, workspace, expanded, selected) = (ctx.files, ctx.workspace, ctx.expanded, ctx.tree_selected);
-            let open = ctx.clone();
-            let items = move || {
-                fn items(entries: Vec<workspace::Entry>) -> Vec<TreeItem> {
-                    entries
-                        .into_iter()
-                        .map(|e| {
-                            let item = TreeItem::new(e.path.to_string_lossy().into_owned(), e.name);
-                            match e.children {
-                                Some(children) => item.children(items(children)),
-                                None => item,
-                            }
-                        })
-                        .collect()
-                }
-                files.with(|list| items(workspace::tree(list)))
-            };
-            let empty_message = computed(move || match (workspace.with(Option::is_some), files.with(Vec::is_empty)) {
-                (false, _) => Some("No folder is open: Open Folder…"),
-                (true, true) => Some("No Markdown files here"),
-                _ => None,
-            });
-            view()
-                .flex_1()
-                .min_h(px(0.0))
-                .child(when(
-                    move || empty_message.with(Option::is_some),
-                    move || {
-                        text(move || empty_message.get().unwrap_or_default())
-                            .text_xs()
-                            .px_6()
-                            .py_3()
-                            .text_color(move || theme().muted_foreground)
-                    },
-                ))
-                .child(
-                    tree()
-                        .items(items)
-                        .expanded(move || Some(expanded.get()))
-                        .on_expanded_change(move |ids: &Vec<SharedString>| expanded.set(ids.clone()))
-                        .selected(move || selected.get())
-                        .on_selected_change(move |id: &SharedString| selected.set(Some(id.clone())))
-                        .on_action(move |id: &SharedString| {
-                            let Some(root) = open.workspace.get_untracked() else { return };
-                            let path = root.join(id.as_str());
-                            if path.is_file() {
-                                open.open_path(path);
-                            }
-                        })
-                        .item_class(row_class)
-                        .render_item(row)
-                        .accessibility_label("Files")
-                        .component_ref(&ctx.files_ref)
-                        .test_id("files")
-                        .list_class("px-4 pb-3 gap-0.5")
-                        .flex_1(),
-                )
-                .into_element()
-        }
-    };
+    let files_tree = files::files_tree(&ctx);
     let outline_tree = {
         let ctx = ctx.clone();
         move || {
@@ -2245,8 +2196,8 @@ pub fn shell() -> impl IntoElement {
                                 act.run(&format!("heading:{pos}"));
                             }
                         })
-                        .item_class(row_class)
-                        .render_item(row)
+                        .item_class(ui::TREE_ROW)
+                        .render_item(|entry: &TreeEntry| files::row(entry, files::label(entry)).app_class("h-8 px-2.5"))
                         .accessibility_label("Outline")
                         .component_ref(&ctx.outline_ref)
                         .test_id("outline")
@@ -2423,7 +2374,7 @@ pub fn shell() -> impl IntoElement {
         }
     };
 
-    let (on_new_agent_tab, on_agent_empty) = (ctx.clone(), ctx.clone());
+    let (on_new_agent_tab, on_agent_empty, tab_ctx) = (ctx.clone(), ctx.clone(), ctx.clone());
     let panel_area = element_ref();
     let panel_focused = ctx.panel_focused;
     panel_area.on_focus_in(move || panel_focused.set(true));
@@ -2529,6 +2480,7 @@ pub fn shell() -> impl IntoElement {
                                 on_agent_empty.panel_shown.set(false);
                                 on_agent_empty.focus_document();
                             },
+                            move |id, tab| menus::agent_tab(&tab_ctx, id, tab),
                         ))),
                 ),
         )

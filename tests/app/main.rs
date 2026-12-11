@@ -10,6 +10,7 @@ mod ask;
 mod blog;
 mod draft;
 mod hygiene;
+mod menus;
 mod pages;
 mod perf_spike;
 mod search;

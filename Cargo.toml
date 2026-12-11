@@ -34,6 +34,9 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 
 # The plain letters of accented ones, for searching: already in nsh-base's graph.
 unicode-normalization = "0.1"
+# Images for the clipboard, which takes them as data: URIs: already in
+# nsh-core's graph.
+base64 = "0.23"
 
 [target.'cfg(unix)'.dependencies]
 # The local time zone's offset (localtime_r): already in the graph through GTK.
@@ -41,6 +44,8 @@ libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nsh-platform-linux = { version = "=0.8.1", default-features = false, features = ["rich-editor", "editor", "term", "highlight", "math", "svg"] }
+# Paste from the document's menu: already in nsh-platform-linux's graph.
+gtk4 = "0.11"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 nsh-platform-macos = { version = "=0.8.1", default-features = false, features = ["rich-editor", "editor", "term", "highlight", "math", "svg"] }

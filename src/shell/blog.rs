@@ -20,8 +20,13 @@ use nsh_core::{
     prelude::*,
 };
 
-use super::{Ctx, PaletteMode, Sidebar};
+use super::{
+    Ctx, PaletteMode, Sidebar,
+    files::file_entries,
+    menus::{Entry, RowMenus},
+};
 use crate::{
+    doc::Document,
     agent::profiles::Profile,
     blog::{
         self, Keys, Site,
@@ -331,6 +336,41 @@ impl Ctx {
         self.panel.open_in(&profile, &site.root);
         self.panel_shown.set(true);
         self.say(format!("Published {title}; running the publish command in the agent panel"));
+    }
+
+    fn focus_posts(&self) {
+        if let Some(api) = self.posts_ref.api::<TreeApi>() {
+            api.focus();
+        }
+    }
+
+    /// Makes the post at `path` a draft, or no longer one, by its front
+    /// matter: the open document's as an edit that can be undone.
+    fn mark_draft(&self, path: &Path, draft: bool) {
+        let Some(site) = self.blog_site() else { return };
+        let open = self.is_open(path);
+        if open {
+            self.sync_source();
+        }
+        let document = if open { Ok(self.document.clone()) } else { Document::open(path.to_path_buf()) };
+        let marked = document.and_then(|document| {
+            let mut fm = document.front_matter().unwrap_or_else(|| FrontMatter::empty(site.format()));
+            let Some(key) = site.keys(Some(&fm)).draft else { return Ok(()) };
+            if draft || fm.get(key).is_some() {
+                fm.set(key, Some(&Field::Bool(draft)));
+            }
+            if !draft && matches!(fm.get("published"), Some(Field::Bool(false))) {
+                fm.set("published", None);
+            }
+            document.set_front_matter(&fm)?;
+            document.save().map(drop)
+        });
+        match marked {
+            Ok(()) => self.say(if draft { "Marked as a draft" } else { "Marked as ready" }),
+            Err(e) => self.say(e),
+        }
+        self.scan_posts();
+        self.refresh();
     }
 
     /// Edit Front Matter as Text: its source in place of its fields (made
@@ -1236,52 +1276,21 @@ pub(super) fn posts_list(ctx: &Ctx) -> impl Fn() -> AnyElement + 'static {
                     .collect::<Vec<_>>()
             })
         });
+        let menus = RowMenus::new();
+        let menu_ctx = ctx.clone();
         let render = move |entry: &TreeEntry| {
-            let info = meta.with_untracked(|map| map.get(&entry.id).cloned().unwrap_or_default());
-            let id = entry.id.clone();
+            let (id, of) = (entry.id.clone(), entry.id.clone());
             let is_active = move || selected.with(|s| s.as_ref() == Some(&id));
-            let mut row_view = view().gap(px(2.0)).min_w(px(0.0)).child(
-                text(entry.label.clone())
-                    .text_size(Points(13.0))
-                    .truncate()
-                    .app_class(move || SharedString::from(if is_active() { "font-medium" } else { "font-normal" })),
-            );
-            if !info.date.is_empty() || info.draft || !info.tags.is_empty() {
-                let mut sub = view().flex_row().items_center().gap(px(7.0)).min_w(px(0.0));
-                if !info.date.is_empty() {
-                    sub = sub.child(
-                        text(info.date)
-                            .text_xs()
-                            .flex_shrink_0()
-                            .text_color(move || theme().muted_foreground)
-                            .opacity(0.85),
-                    );
-                }
-                if info.draft {
-                    sub = sub.child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(4.0))
-                            .flex_shrink_0()
-                            .child(view().w(px(5.0)).h(px(5.0)).flex_shrink_0().rounded(px(2.5)).bg(draft_dot))
-                            .child(text("Draft").text_xs().text_color(move || theme().muted_foreground).opacity(0.85)),
-                    );
-                }
-                if !info.tags.is_empty() {
-                    sub = sub.child(
-                        text(info.tags)
-                            .text_xs()
-                            .truncate()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .text_color(move || theme().muted_foreground)
-                            .opacity(0.7),
-                    );
-                }
-                row_view = row_view.child(sub);
-            }
-            row_view
+            let title = text(entry.label.clone())
+                .text_size(Points(13.0))
+                .truncate()
+                .app_class(move || SharedString::from(if is_active() { "font-medium" } else { "font-normal" }));
+            // Its own computed: marking one post makes only its line again.
+            let info = computed(move || meta.with(|map| map.get(&of).cloned().unwrap_or_default()));
+            let row_view = view().gap(px(2.0)).min_w(px(0.0)).child(title).child(dynamic(move || post_details(info.get())));
+            let (menu, of) = (menu_ctx.clone(), entry.id.clone());
+            let entries = Rc::new(move || post_entries(&menu, &of));
+            menus.row(&menu_ctx, entry.id.clone(), "h-12 px-2.5 rounded-md justify-center", entries, Ctx::focus_posts, row_view)
         };
         let open = ctx.clone();
         let on_filter = ctx.clone();
@@ -1291,7 +1300,10 @@ pub(super) fn posts_list(ctx: &Ctx) -> impl Fn() -> AnyElement + 'static {
             _ if filtered_items.with(Vec::is_empty) => Some("No posts match".to_owned()),
             _ => None,
         });
-        view()
+        let listed = move || selected.get().filter(|id| filtered_items.with(|items| items.iter().any(|i| i.id == *id)));
+        let space = ctx.clone();
+        let space = Rc::new(move || if site.with(Option::is_some) { vec![Entry::command(&space, "New Post…", "blog::NewPost").leaving()] } else { Vec::new() });
+        let list = view()
             .flex_1()
             .min_h(px(0.0))
             .child(
@@ -1365,16 +1377,64 @@ pub(super) fn posts_list(ctx: &Ctx) -> impl Fn() -> AnyElement + 'static {
                             open.open_path(PathBuf::from(path));
                         }
                     })
-                    .item_class("h-12 px-2.5 rounded-md justify-center hover:bg-(--sidebar-hover) selected:bg-(--sidebar-active) focus-visible:ring-1 focus-visible:ring-ring")
+                    .item_class(ui::TREE_ROW)
                     .render_item(render)
                     .accessibility_label("Posts")
                     .component_ref(&ctx.posts_ref)
                     .test_id("posts")
                     .list_class("px-4 pt-1 pb-3 gap-0.5")
                     .flex_1(),
-            )
-            .into_element()
+            );
+        menus.around(&ctx, &ctx.posts_ref, listed, space, Ctx::focus_posts, list)
     }
+}
+
+/// The line under a post's title: its date, whether it is a draft, its tags.
+fn post_details(info: PostMeta) -> Option<View> {
+    if info.date.is_empty() && !info.draft && info.tags.is_empty() {
+        return None;
+    }
+    let mut line = view().flex_row().items_center().gap(px(7.0)).min_w(px(0.0));
+    if !info.date.is_empty() {
+        line = line.child(text(info.date).text_xs().flex_shrink_0().text_color(move || theme().muted_foreground).opacity(0.85));
+    }
+    if info.draft {
+        line = line.child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(4.0))
+                .flex_shrink_0()
+                .child(view().w(px(5.0)).h(px(5.0)).flex_shrink_0().rounded(px(2.5)).bg(draft_dot))
+                .child(text("Draft").text_xs().text_color(move || theme().muted_foreground).opacity(0.85)),
+        );
+    }
+    if !info.tags.is_empty() {
+        let tags = text(info.tags).text_xs().truncate().flex_1().min_w(px(0.0));
+        line = line.child(tags.text_color(move || theme().muted_foreground).opacity(0.7));
+    }
+    Some(line)
+}
+
+/// What can be done to the post of row `id`.
+fn post_entries(ctx: &Ctx, id: &str) -> Vec<Entry> {
+    let (Some(path), Some(site)) = (id.strip_prefix("post:").map(PathBuf::from), ctx.blog_site()) else { return Vec::new() };
+    let Some(post) = ctx.posts.with_untracked(|posts| posts.iter().find(|p| p.path == path).cloned()) else { return Vec::new() };
+    let mut entries = Vec::new();
+    // Where drafts are a folder, Publish Post moves them out of it.
+    if !site.kind.draft_folder() {
+        let (marked, draft) = (path.clone(), !post.draft);
+        entries.push(Entry::new(if draft { "Mark as Draft" } else { "Mark as Ready" }, move |ctx| ctx.mark_draft(&marked, draft)));
+    }
+    entries.push(Entry::new("Copy Link to Post", move |ctx| {
+        let from = ctx.document.path().and_then(|p| std::path::absolute(p).ok()).unwrap_or_else(|| site.posts.join("untitled.md"));
+        ctx.copy(&site.link(&from, &post.path, &post.title), "Copied a link to the post");
+    }));
+    entries.push(Entry::Line);
+    // A bundle's page is always index.md: its folder has the name.
+    // The file keys are the file tree's.
+    entries.extend(file_entries(ctx, &path, !blog::is_bundle(&path)).into_iter().map(Entry::unkeyed));
+    entries
 }
 
 #[cfg(test)]

@@ -16,6 +16,7 @@ mod focus;
 pub mod views;
 pub mod keys;
 pub mod merge;
+mod pointed;
 
 use std::{
     fs,
@@ -37,6 +38,7 @@ use crate::{
     matching::Closeness,
 };
 use ask::Held;
+pub use pointed::{Pointed, Under};
 use disk::Stamp;
 
 struct Inner {

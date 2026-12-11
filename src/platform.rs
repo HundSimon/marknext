@@ -108,6 +108,32 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     command
 }
 
+/// Pastes into the text that has the keyboard focus, as the system's own
+/// Paste does.
+#[cfg(not(target_os = "linux"))]
+pub fn paste() {
+    nsh_core::element::desktop::perform_menu_role(nsh_core::desktop::MenuRole::Paste);
+}
+
+/// Pastes into the text that has the keyboard focus, as Ctrl+V does. The
+/// menu role cannot: GTK leaves a text view's paste action off until the
+/// view's own menu has shown.
+#[cfg(target_os = "linux")]
+pub fn paste() {
+    use gtk4::prelude::*;
+    drop(nsh_core::element::run_on_main_thread(|| {
+        // Tests run without GTK.
+        if !gtk4::is_initialized_main_thread() {
+            return;
+        }
+        let window = gtk4::Window::list_toplevels().into_iter().filter_map(|w| w.downcast::<gtk4::Window>().ok()).find(|w| w.is_active());
+        let focus = window.and_then(|w| GtkWindowExt::focus(&w));
+        if let Some(view) = focus.and_downcast::<gtk4::TextView>() {
+            view.emit_paste_clipboard();
+        }
+    }));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -28,6 +28,8 @@ pub enum Region {
     Document,
     /// While the find bar shows, wherever the focus is.
     Find,
+    /// While the sidebar's file tree has the focus.
+    Files,
 }
 
 impl Region {
@@ -37,6 +39,7 @@ impl Region {
             Region::Global => "Anywhere",
             Region::Document => "Document",
             Region::Find => "Find bar",
+            Region::Files => "File tree",
         }
     }
 }
@@ -59,6 +62,10 @@ const fn find(id: &'static str, label: &'static str, group: &'static str, keys: 
     Spec { id, label, group, keys, region: Region::Find }
 }
 
+const fn files(id: &'static str, label: &'static str, group: &'static str, keys: &'static [&'static str]) -> Spec {
+    Spec { id, label, group, keys, region: Region::Files }
+}
+
 const fn document(id: &'static str, label: &'static str, group: &'static str, keys: &'static [&'static str]) -> Spec {
     Spec { id, label, group, keys, region: Region::Document }
 }
@@ -74,6 +81,8 @@ pub const COMMANDS: &[Spec] = &[
     document("file::SaveAs", "Save As…", "File", &["mod+shift+s"]),
     document("file::QuickOpen", "Go to File…", "File", &["mod+p"]),
     document("file::OpenFolder", "Open Folder…", "File", &[]),
+    files("file::Rename", "Rename File…", "File", &["f2"]),
+    files("file::Trash", "Move File to Trash", "File", &["delete"]),
     document("go::Heading", "Go to Heading…", "Go", &["mod+shift+o"]),
     document("search::InFiles", "Search in Files…", "Go", &["mod+shift+f"]),
     document("find::Find", "Find", "Edit", &["mod+f"]),
