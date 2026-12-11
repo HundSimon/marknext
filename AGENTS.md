@@ -5,7 +5,14 @@
 These rules keep clean builds, incremental rebuilds, test runs, and disk usage fast. Most are enforced automatically by `tests/app/hygiene.rs` during `cargo test`.
 
 - **No scratch junk in `target/` or the repository.** Put upstream repo clones, benchmark binaries, diffs, and ad-hoc build outputs under `/tmp`, never inside `target/` or the project tree.
-- **Clean up worktrees immediately.** After merging a worktree branch, remove it (`git worktree remove <path> && git worktree prune`) and delete the merged branch (`git branch -d <branch>`). When working in a git worktree, set `CARGO_TARGET_DIR` to a shared path (for example the main checkout's `target/`) so each worktree does not duplicate gigabytes of compiled dependencies.
+- **Clean up worktrees immediately.** After merging a worktree branch, remove it (`git worktree remove <path> && git worktree prune`) and delete the merged branch (`git branch -d <branch>`).
+- **Give each worktree its own copy of `target/`.** Copy the main checkout's, then clear marknext's own output so only the compiled dependencies carry over. Run this from the main checkout:
+
+  ```bash
+  cp -a --reflink=auto target <worktree>/target && (cd <worktree> && cargo clean --locked -p nsh-app-marknext)
+  ```
+
+  On btrfs the copy takes under a second and almost no disk space, and the first build compiles only marknext. Never point `CARGO_TARGET_DIR` at another checkout's `target/`: Cargo compares file times there and can run one branch's code in another.
 - **Keep `default-features = false` on every `nsh-*` dependency** (including `[dev-dependencies]`). Default features on `nsh-engine` and `nsh-testing` pull QuickJS (`quickjs-jit-sys`), `nsh-js`, `nsh-updater`, `nsh-package`, and ~100+ extra crates into the graph.
 - **Keep dependency DWARF disabled in dev/test builds.** `[profile.dev.package."*"] debug = false` with `[profile.dev] debug = "line-tables-only"` preserves full file:line backtraces while shrinking debug binaries from ~800 MB to ~130 MB and preventing linker swap thrashing.
 - **Keep one integration test binary (`tests/app/`).** Add new integration tests as modules inside `tests/app/` (`tests/app/main.rs`), never as new top-level `tests/*.rs` files. Keep `[[bin]] test = false` and `[lib] doctest = false`.
