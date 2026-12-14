@@ -14,6 +14,8 @@ use std::{
 };
 
 use nsh_base::{Terminal, TerminalApi, TerminalEmulatorFactory, TerminalSize, terminal};
+#[cfg(target_arch = "wasm32")]
+use crate::platform::blocking;
 use nsh_core::{element::ComponentRef, prelude::*};
 
 use super::{

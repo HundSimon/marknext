@@ -25,6 +25,8 @@ use nsh_base::{
     rich_editor::view::{RichEditorChange, RichEditorEvent, RichEditorPastedFiles, RichEditorSelection, rich_editor},
     theme, tree,
 };
+#[cfg(target_arch = "wasm32")]
+use crate::platform::blocking;
 use nsh_core::{
     element::{KeyOptions, KeyScope, Spawned},
     file_dialog::{FileFilter, OpenDialog, SaveDialog},

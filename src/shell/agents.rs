@@ -9,6 +9,8 @@
 use std::{cell::RefCell, rc::Rc};
 
 use nsh_base::{SelectItem, input, select, theme};
+#[cfg(target_arch = "wasm32")]
+use crate::platform::blocking;
 use nsh_core::{
     LiveRegion,
     element::{KeyOptions, KeyScope},

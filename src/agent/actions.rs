@@ -28,6 +28,8 @@ use std::{
     time::Duration,
 };
 
+#[cfg(target_arch = "wasm32")]
+use crate::platform::blocking;
 use nsh_core::{element::Spawned, prelude::*};
 use serde_json::Value;
 
