@@ -722,6 +722,55 @@ mod sys {
     }
 }
 
+/// The browser starts no programs: every spawn fails, so the agent panel
+/// says why instead of showing a terminal.
+#[cfg(not(any(unix, windows)))]
+mod sys {
+    use std::{fs::File, io};
+
+    use super::{PtyCommand, PtySize};
+
+    pub(super) const HANGUP: i32 = 5;
+
+    fn unsupported<T>() -> io::Result<T> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, "no terminals in the browser"))
+    }
+
+    pub(super) enum Master {}
+
+    impl Master {
+        pub(super) fn reader(&self) -> io::Result<File> {
+            match *self {}
+        }
+        pub(super) fn writer(&self) -> io::Result<File> {
+            match *self {}
+        }
+        pub(super) fn resize(&self, _: PtySize) -> io::Result<()> {
+            match *self {}
+        }
+        pub(super) fn hang_up(&self) {
+            match *self {}
+        }
+    }
+
+    pub(super) enum Child {}
+
+    impl Child {
+        pub(super) fn id(&self) -> u32 {
+            match *self {}
+        }
+        pub(super) fn wait(&mut self) -> io::Result<Option<i32>> {
+            match *self {}
+        }
+    }
+
+    pub(super) fn terminate_group(_: u32) {}
+
+    pub(super) fn spawn(_: &PtyCommand, _: PtySize) -> io::Result<(Master, Child)> {
+        unsupported()
+    }
+}
+
 #[cfg(test)]
 mod windows_tests {
     use super::*;

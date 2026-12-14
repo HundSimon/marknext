@@ -112,7 +112,18 @@ packaging/install.sh --default   # also set Marknext as default for Markdown fil
 packaging/install.sh --remove    # uninstall
 ```
 
-See [`docs/INSTALL.md`](docs/INSTALL.md) for platform-specific notes on Linux, macOS, and Windows.
+### In a Terminal or a Browser (Experimental)
+
+The [`nsh` CLI](https://crates.io/crates/nsh-cli) runs Marknext on nsh's other backends. Install the version that matches the app's nsh with `cargo install nsh-cli --version =0.8.1 --locked`, then:
+
+```sh
+nsh run --target tui .                      # the editor drawn in this terminal
+nsh package --target web -o /tmp/site .     # a static site to serve from any web server
+```
+
+The terminal build has everything the desktop one has except GTK-only parts such as the input-method handling. The browser build is the editor alone: a browser starts no programs and has no real filesystem, so the agent panel, Ask AI, and opening or saving files on disk do not work there.
+
+See [`docs/INSTALL.md`](docs/INSTALL.md) for platform-specific notes on Linux, macOS, Windows, the terminal, and the browser.
 
 ---
 

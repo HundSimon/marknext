@@ -108,6 +108,13 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     command
 }
 
+/// The browser has no blocking threads: `f` runs at once, on the caller's
+/// thread, and the returned future is ready.
+#[cfg(target_arch = "wasm32")]
+pub fn blocking<R>(f: impl FnOnce() -> R) -> std::future::Ready<Result<R, ()>> {
+    std::future::ready(Ok(f()))
+}
+
 /// Pastes into the text that has the keyboard focus, as the system's own
 /// Paste does.
 #[cfg(not(target_os = "linux"))]

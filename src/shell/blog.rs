@@ -13,6 +13,8 @@ use std::{
 };
 
 use nsh_base::{CommandItem, TreeApi, TreeEntry, TreeItem, button, input, rich_editor::view::NodeViewCx, theme, tree};
+#[cfg(target_arch = "wasm32")]
+use crate::platform::blocking;
 use nsh_core::{
     color::{Hsla, rgba},
     element::{AdaptiveColor, KeyOptions, KeyScope},
