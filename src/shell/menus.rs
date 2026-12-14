@@ -285,7 +285,7 @@ pub(super) fn document(ctx: &Ctx, pane: View) -> AnyElement {
         // the menu at the caret: it hangs from a point there.
         .child(dynamic(move || {
             let at = point.get()?;
-            let on_change = move |now| if !now { point.set(None) };
+            let on_change = move |now: bool| if !now { point.set(None) };
             let menu = with_menu(&point_ctx, || true, on_change, point_entries.clone(), Ctx::focus_document, view().size(px(1.0)));
             Some(view().absolute().left(at.x).top(at.y).child(menu))
         }))
