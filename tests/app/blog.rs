@@ -232,6 +232,19 @@ fn new_posts_are_made_from_the_palette_and_listed() {
 }
 
 #[test]
+fn the_posts_list_shows_a_new_title_once_it_is_saved() {
+    let mut site = hugo("blog-list-title");
+    site.command("Show Posts");
+    assert!(site.until(|a| a.screen().count("id:posts >> text:Hello") == Ok(1)), "{:?}", site.texts());
+
+    site.app.type_text("id:post-title", " again").unwrap();
+    site.app.fast_forward(Duration::from_millis(1100)).unwrap();
+    assert!(site.read("content/posts/hello.md").starts_with("---\ntitle: Hello again\n"));
+    assert_eq!(site.app.screen().count("id:posts >> text:Hello again"), Ok(1), "{:?}", site.texts());
+    assert_eq!(site.app.screen().count("id:posts >> text:Hello"), Ok(0), "{:?}", site.texts());
+}
+
+#[test]
 fn double_brackets_link_another_post() {
     let mut site = hugo("blog-link");
     site.app.type_text("label:Document", "").unwrap();

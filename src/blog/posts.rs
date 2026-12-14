@@ -131,8 +131,26 @@ pub fn scan(site: &Site) -> Vec<Post> {
             Some(read(site, path, &text))
         })
         .collect();
-    posts.sort_by(|a, b| b.moment.cmp(&a.moment).then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())));
+    sort(&mut posts);
     posts
+}
+
+/// The newest first; a day's posts by their time, then by title.
+fn sort(posts: &mut [Post]) {
+    posts.sort_by(|a, b| b.moment.cmp(&a.moment).then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())));
+}
+
+/// `posts` with `post` in place of the listed post of its path, in order
+/// again; `None` when that post is not listed or says the same.
+pub fn replaced(posts: &[Post], post: Post) -> Option<Vec<Post>> {
+    let at = posts.iter().position(|p| p.path == post.path)?;
+    if posts[at] == post {
+        return None;
+    }
+    let mut posts = posts.to_vec();
+    posts[at] = post;
+    sort(&mut posts);
+    Some(posts)
 }
 
 /// Every tag the posts use, the most used first.
@@ -282,6 +300,17 @@ mod tests {
         assert_eq!(narrow("2026-03"), ["Second"]);
         assert_eq!(narrow("secnod"), ["Second"]);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_changed_post_takes_its_place_in_the_list() {
+        let post = |path: &str, title: &str, moment: i64| Post { path: path.into(), title: title.into(), moment: Some(moment), ..Post::default() };
+        let list = [post("a.md", "A", 2), post("b.md", "B", 1)];
+        assert_eq!(replaced(&list, post("a.md", "A", 2)), None);
+        assert_eq!(replaced(&list, post("c.md", "C", 3)), None);
+        let titles = |l: Vec<Post>| l.into_iter().map(|p| p.title).collect::<Vec<_>>();
+        assert_eq!(replaced(&list, post("a.md", "A2", 2)).map(titles), Some(vec!["A2".to_owned(), "B".to_owned()]));
+        assert_eq!(replaced(&list, post("b.md", "B", 5)).map(titles), Some(vec!["B".to_owned(), "A".to_owned()]));
     }
 
     #[test]

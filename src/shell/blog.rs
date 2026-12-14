@@ -80,7 +80,23 @@ impl Ctx {
             self.scan_posts();
         }
         self.sync_front_matter();
+        self.update_listed_post();
         self.count_words();
+    }
+
+    /// Shows the open post in the posts list as it is saved: its title,
+    /// date, tags and draft mark. Unsaved edits wait for the save.
+    fn update_listed_post(&self) {
+        if self.document.is_dirty() {
+            return;
+        }
+        let Some(site) = self.site.get_untracked() else { return };
+        let Some(path) = self.document.path().and_then(|p| std::path::absolute(p).ok()) else { return };
+        let text = self.document.front_matter().map(|fm| fm.text() + "\n").unwrap_or_default();
+        let post = posts::read(&site, &path, &text);
+        if let Some(list) = self.posts.with_untracked(|list| posts::replaced(list, post)) {
+            self.posts.set(list);
+        }
     }
 
     pub(super) fn count_words(&self) {
