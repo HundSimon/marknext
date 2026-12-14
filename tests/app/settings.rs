@@ -13,11 +13,12 @@ fn settings_in(dir: &std::path::Path) -> Value {
     serde_json::from_str(&std::fs::read_to_string(dir.join("settings.json")).unwrap()).unwrap()
 }
 
-/// Picks who answers Ask AI.
+/// Picks who answers Ask AI: the item in the open list, not the trigger,
+/// which reads the same name when it is already the choice.
 fn choose_asking(app: &mut Headless, name: &str) {
     app.press("id:settings:ask:agent").unwrap();
     app.settle();
-    app.press(&format!("text:{name}")).unwrap();
+    app.press(&format!("role:option[{name}]")).unwrap();
     app.settle();
 }
 
@@ -26,9 +27,18 @@ fn the_settings_page_changes_the_look_and_the_runner_and_keeps_the_rest() {
     let dir = TempDir::new("settings");
     let config = dir.path().join("config");
     std::fs::create_dir_all(&config).unwrap();
+    // "use" starts Ask AI on Echo whatever agents this computer has: with
+    // none (a CI runner) the first runner found would be the choice, and
+    // choosing it again would change nothing.
     let mine = json!({
         "agents": [ { "name": "aider", "command": ["aider"] } ],
-        "ai": { "runners": [ { "name": "Fake", "command": ["sh", "-c", "cat"] } ] }
+        "ai": {
+            "use": "Echo",
+            "runners": [
+                { "name": "Echo", "command": ["sh", "-c", "echo"] },
+                { "name": "Fake", "command": ["sh", "-c", "cat"] }
+            ]
+        }
     });
     std::fs::write(config.join("settings.json"), mine.to_string()).unwrap();
     let note = dir.path().join("note.md");
@@ -39,6 +49,7 @@ fn the_settings_page_changes_the_look_and_the_runner_and_keeps_the_rest() {
 
     app.press_key("ctrl+,").unwrap();
     app.wait_for("Reading width").unwrap();
+    assert!(shows(&app, "sh -c echo"), "{:?}", app.screen().texts());
     assert_eq!(app.screen().count("id:settings:site"), Ok(0), "the blog's rows stay hidden outside a blog");
     assert_eq!(app.screen().count("id:settings:agent-text:reset"), Ok(0), "Reset stays hidden at the default size");
 

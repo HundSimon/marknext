@@ -2,7 +2,17 @@ name: CI
 
 on:
   push:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**', 'LICENSE']
   pull_request:
+    paths-ignore: ['**.md', 'docs/**', 'LICENSE']
+  # Any other branch: Actions > CI > Run workflow.
+  workflow_dispatch:
+
+# A newer push to the same branch or pull request cancels the run before it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -22,20 +32,29 @@ jobs:
         # Ubuntu 24.04 has GTK 4.14, the oldest nsh's Linux backend takes.
         os: [ubuntu-24.04, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - name: GTK 4 (Linux)
+      - name: Start installing GTK 4 (Linux)
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-4-dev
+        run: sh .github/gtk4.sh start
 
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          # A failing test still keeps the dependencies it compiled, so the
+          # next run does not compile them again.
+          cache-on-failure: true
+          # Pull requests read main's cache and leave the 10 GB to it.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Wait for GTK 4 (Linux)
+        if: runner.os == 'Linux'
+        run: sh .github/gtk4.sh wait
 
       - name: Build
         run: cargo build --locked --all-targets
@@ -47,6 +66,30 @@ jobs:
 
       - name: Test
         run: cargo test --locked
+
+  # Thin LTO compiles the whole program again at the link, which no cache
+  # keeps: the release build took 1.5 minutes on Linux, 3 on macOS and 4 on
+  # Windows. Nothing in the code differs between profiles, so it is built
+  # once, on Linux, beside the tests rather than after them.
+  release:
+    name: release build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Start installing GTK 4
+        run: sh .github/gtk4.sh start
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Wait for GTK 4
+        run: sh .github/gtk4.sh wait
 
       - name: Release build
         run: cargo build --locked --release

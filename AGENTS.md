@@ -20,6 +20,7 @@ These rules keep clean builds, incremental rebuilds, test runs, and disk usage f
   - Isolate each test with `TempDir` (dropped after `Headless`) and a per-test `EngineConfig::data_dir` so tests run concurrently and leave no files in `/tmp`.
   - Use `Clock::manual(...)` + `app.fast_forward(...)` instead of wall-clock sleeps for timer-driven behavior (autosave, watcher polls, search debounce).
   - Keep PTY tests deterministic: force `SHELL=/bin/sh` on Unix in the test harness and synchronize with explicit output handshakes rather than `sleep`.
+  - Keep tests independent of the programs the machine has installed. CI runners have no AI agents on `PATH`, so a test that changes the Ask AI runner or an agent's settings lists its own runners in `settings.json` and sets `ai.use`, as `tests/app/settings.rs` does.
 
 ## Documentation
 
