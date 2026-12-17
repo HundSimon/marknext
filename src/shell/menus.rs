@@ -474,7 +474,7 @@ impl Ctx {
     }
 
     pub(super) fn copy(&self, text: &str, said: &str) {
-        drop(set_clipboard(text));
+        drop(set_clipboard_text(text));
         self.say(said);
     }
 

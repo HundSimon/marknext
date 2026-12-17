@@ -48,10 +48,10 @@ this one has been type-checked from Linux but not yet run on Windows; the CI wor
 ## In a terminal or a browser
 
 These builds are experimental. They go through the `nsh` command line tool, at the same version as the app's nsh
-(0.8.1), which builds the app's crate into nsh's own hosts:
+(0.10.0), which builds the app's crate into nsh's own hosts:
 
 ```sh
-cargo install nsh-cli --version =0.8.1 --locked
+cargo install nsh-cli --version =0.10.0 --locked
 ```
 
 `nsh run --target tui .` (from the repository) builds a terminal host the first time, which takes a few minutes, and

@@ -172,7 +172,8 @@ pub fn document_classes() -> RichEditorClasses {
     classes.content = Some("pt-10 pb-40 px-3".into());
     classes.caret = Some("bg-primary".into());
     classes.placeholder = Some("text-muted-foreground".into());
-    classes.list_marker = Some("text-muted-foreground".into());
+    classes.bullet_marker = Some("text-muted-foreground".into());
+    classes.ordered_marker = Some("text-muted-foreground".into());
     classes.task_checkbox = Some("mt-3 size-4 rounded-sm border border-border checked:bg-primary checked:border-primary".into());
     classes.task_checkmark = Some("text-primary-foreground".into());
     classes.nodes = Some(map(&[

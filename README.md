@@ -114,7 +114,7 @@ packaging/install.sh --remove    # uninstall
 
 ### In a Terminal or a Browser (Experimental)
 
-The [`nsh` CLI](https://crates.io/crates/nsh-cli) runs Marknext on nsh's other backends. Install the version that matches the app's nsh with `cargo install nsh-cli --version =0.8.1 --locked`, then:
+The [`nsh` CLI](https://crates.io/crates/nsh-cli) runs Marknext on nsh's other backends. Install the version that matches the app's nsh with `cargo install nsh-cli --version =0.10.0 --locked`, then:
 
 ```sh
 nsh run --target tui .                      # the editor drawn in this terminal
